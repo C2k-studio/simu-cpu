@@ -61,4 +61,6 @@ R="$T/rel"; mkdir -p "$R"; cp "$S" "$R/simu86"; ( cd "$R" && sha256sum simu86 > 
 SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin" > o 2>&1 || bad "install.sh"; [ "$("$T/bin/simu86" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "the installed program"
 echo "0000000000000000000000000000000000000000000000000000000000000000  simu86" > "$R/SHA256SUMS"
 SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin2" > o 2>&1 && bad "a wrong checksum must be refused"; [ ! -e "$T/bin2/simu86" ] || bad "nothing may be installed"
+# the line editor on a real screen: moving the cursor must not take letters away
+command -v python3 >/dev/null 2>&1 && { python3 "$OLDPWD/linetest.py" "$S" "simu86>" || bad "the line editor"; }
 echo "simu86 tests: ok"

@@ -52,7 +52,7 @@ int ln_draw(String s, int at) {
     int to = at;
     while to < s.len && ln_span(s, from, ln_next(s, to)) <= room { to = ln_next(s, to); }
     String shown = s.slice(from, to);
-    jout << "\rsimu86> " << shown << "\x1b[K\r";
+    jout << "\rsimu86> " << shown << "\x1b[J\r";
     int right = 8 + ln_span(s, from, at);
     if right > 0 { jout << "\x1b[" << right << "C"; }
     Sys::write(1, null, 0);
@@ -104,8 +104,7 @@ String ln_name_of(String entry) {
 }
 
 // the list under the prompt row (at most 6 rows); the cursor comes back to the row and the column `right`
-void ln_menu(String[] m, int sel, int right) {
-    jout << "\x1b[J";
+void ln_menu(String[] m, int sel, int right) {            // right after ln_draw, which cleared below the row
     int n = m.len;
     if n > 6 { n = 6; }
     int first = 0;
@@ -228,9 +227,10 @@ String read_prompt_line() {
         right0 = ln_draw(s, at);
         String[] shown_menu = ln_match(s);
         if sel >= shown_menu.len { sel = 0; }
-        if shown_menu.len > 0 { ln_menu(shown_menu, sel, right0); } else { jout << "\x1b[J"; }
+        if shown_menu.len > 0 { ln_menu(shown_menu, sel, right0); }
+        // no clearing here: the cursor may stand inside the line, and clearing from it would take the letters on its right
     }
-    jout << "\x1b[J";
+    ln_draw(s, s.len);                            // the whole line stays on the screen; the list below it goes
     ln_raw(@old, false);
     jout << nl;
     if s.len > 0 && !ln_leave { ln_history.push(s + ""); }

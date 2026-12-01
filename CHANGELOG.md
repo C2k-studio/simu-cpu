@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1
+* **Fixed:** moving the cursor in the typed line made the letters on its right disappear (also when Enter was pressed there).
+
 ## 0.2.0
 * **Added:** the engine simu 0.2.0: the vector (NEON) instructions that compilers use, `rev16` / `rev32`, more system calls (files, folders, pipes, sockets), so many more programs run.
 * **Added:** `install.sh` and releases in this repository.
