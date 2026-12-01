@@ -39,5 +39,21 @@ mkdir -p "$T/proj/sub"; cp "$E/hello.jex" "$T/proj/h.jex"; printf 'x' > "$T/proj
 P "/pwd\n/dir proj\n/cd proj\n/pwd\n/dir\n/load h.jex\n/run\n/cd ~\n/dir :/proj\n/dir f:/proj/sub\n/cd nowhere\n/ls proj/h.jex\n/exit\n"
 grep -q "  sub/" o && grep -q '^\* h.jex' o && grep -q "1 hidden names" o && grep -q "(empty)" o && grep -q "hello, machine" o && grep -q "there is no folder nowhere" o && grep -q "(a file: /load" o || bad "dir, cd, pwd and the drives"
 grep -q "/proj$" o || bad "pwd after cd"
+# a raw kernel (#!library) linked low runs on the empty machine: its own start code, an exit device, interrupts
+cat > "$T/k.jex" <<'K'
+#!library
+naked void start() {
+    x28 = 0x4010_0000;
+    x0 = 0x4020_0000;
+    sp = x0;
+    Sys::daifclr = 2;
+    call kmain;
+}
+char uart @ 0x09000000;
+i64 exit_dev @ 0x09100000;
+void kmain() { uart = 'K'; uart = '!'; uart = 10; exit_dev = 0; }
+K
+run "$T/k.jex" || bad "a raw kernel"; grep -qx "K!" o || bad "a raw kernel: output"
+"$JCMP" "$T/k.jex" -o "$T/k.elf" >/dev/null 2>&1 && run boot "$T/k.elf" && grep -qx "K!" o || bad "boot of a built kernel"
 ls "$T" | grep -q "simu86_prog_" && bad "a built program must be deleted"
 echo "simu86 tests: ok"

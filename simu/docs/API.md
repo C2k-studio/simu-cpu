@@ -9,6 +9,7 @@ every other name in `simu.j` begins with `sm_` and may change in any version.
 | `Simu::init()` | | call once, first |
 | `Simu::version()` | `String` | the version of the engine |
 | `Simu::load(path, args, ram_mb)` | `String` | load a static ARM64 program; `args` are what a Linux program receives, `ram_mb` (1..1024) the memory of an empty machine. `""`, or what is wrong |
+| `Simu::force_board(true)` | | before `load`: run the program on the empty machine even when it is linked at a low address (a raw `#!library` kernel) |
 | `Simu::reload()` | `String` | start the same program again |
 | `Simu::loaded()` | `bool` | is a program loaded |
 | `Simu::board()` | `bool` | an empty machine (a `#target` program), else a Linux program |

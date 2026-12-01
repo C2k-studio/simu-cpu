@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+* **Added:** `boot` (`/boot FILE`, `simu86 boot KERNEL.elf`); engine `Simu::force_board`.
+* **Fixed:** a raw kernel (`#!library`) was run as a Linux program ("no memory", "msr daifclr is not simulated"): it now runs on the empty machine.
+
 ## 0.1.1
 * **Added:** `/dir` (also `/ls`), `/cd` and `/pwd` at the prompt, so that a program can be found without leaving; the drive names of the shell (`~/ :/ f:/ 0:/ r:/`) work in them and in `/load`.
 

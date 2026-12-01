@@ -23,7 +23,7 @@ String read_text_line(bool hidden) {
 }
 #import "s86_line"
 
-String s86_version() { return "0.1.1"; }
+String s86_version() { return "0.1.2"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simu86/config, lines NAME VALUE
 String[] set_name;
@@ -244,6 +244,21 @@ void forget_built() {
     m_built = false;
 }
 
+// is the source a program without an operating system (its host must start the empty machine, also when it is linked low)
+bool is_bare_source(String path) {
+    Result<String, Error> r = Fs::read_text(path + "");
+    if r.is_err() { return false; }
+    String t = r.take();
+    String[] lines = t.split("\n");
+    for i in 0..lines.len {
+        String line = lines[i].trim();
+        if line.starts_with("#!library") || line.starts_with("#target") { return true; }
+    }
+    return false;
+}
+
+bool m_boot;                     // the person asked for the empty machine
+
 // load a source or a program: build it when it is a source
 bool open_program(String name) {
     String path = real_path(name + "");
@@ -271,6 +286,9 @@ bool open_program(String name) {
     if m_args.len == 0 { m_args.push(path + ""); }
     bool ok = false;
     i64 ram = number_of(cfg("ram"), @ok);
+    bool bare = m_boot;
+    if !bare && m_built { bare = is_bare_source(m_source + ""); }
+    Simu::force_board(bare);
     m_loaded = told(Simu::load(m_elf + "", m_args, ram));
     return m_loaded;
 }
@@ -408,6 +426,7 @@ void help() {
     jout << "  /cd DIR       go to a folder\n";
     jout << "  /pwd          where am I\n";
     jout << "  /load FILE    a .jex or a program\n";
+    jout << "  /boot FILE    on the empty machine\n";
     jout << "  /run          run it\n";
     jout << "  /step [N]     one instruction\n";
     jout << "  /regs         the registers\n";
@@ -443,8 +462,9 @@ bool command(String line) {
     if c.starts_with("/") { c = c.slice(1, c.len); }
     if c == "exit" || c == "quit" || c == "q" { return false; }
     if c == "help" || c.len == 0 { help(); }
-    else if c == "load" {
-        if w.len < 2 { jout << "/load FILE\n"; return true; }
+    else if c == "load" || c == "boot" {
+        if w.len < 2 { jout << "/" << c << " FILE\n"; return true; }
+        m_boot = c == "boot";
         m_args = arr(4);
         for i in 1..w.len { m_args.push(w[i] + ""); }
         if open_program(w[1] + "") { say_loaded(); }
@@ -452,7 +472,7 @@ bool command(String line) {
     else if c == "dir" || c == "ls" { String where = "."; if w.len > 1 { where = w[1] + ""; } show_dir(where + ""); }
     else if c == "cd" { String where = "~"; if w.len > 1 { where = w[1] + ""; } change_folder(where + ""); }
     else if c == "pwd" { jout << current_folder() << "\n"; }
-    else if c == "demo" { if open_demo() { say_loaded(); jout << "now try  /step 3  or  /run\n"; } }
+    else if c == "demo" { m_boot = false; if open_demo() { say_loaded(); jout << "now try  /step 3  or  /run\n"; } }
     else if c == "run" { if need() { go_run(); } }
     else if c == "reset" { if need() { m_loaded = told(Simu::reload()); if m_loaded { say_loaded(); } } }
     else if c == "step" || c == "s" {
@@ -529,7 +549,7 @@ i64 main() {
     i64 at = 1;
     bool stats = false;
     bool demo = false;
-    if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; at = 2; }
+    if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; m_boot = c == "boot"; at = 2; }
     if c == "demo" { demo = true; }
     bool opened = false;
     if demo { opened = open_demo(); }

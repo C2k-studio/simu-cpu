@@ -1966,6 +1966,7 @@ String[] sm_argv;
 i64 sm_ram_wanted;
 bool sm_is_board;
 bool sm_ready;
+bool sm_want_board;
 
 void sm_clear() {
     sm_reg_start = arr(16); sm_reg_size = arr(16); sm_reg_host = arr(16);
@@ -2009,7 +2010,8 @@ String sm_place(char^ file, i64 fsize) {
     i64 etype = (file[16] & 255) | ((file[17] & 255) << 8);
     if etype != 2 { return "this program is dynamic (it needs a loader and libraries); static programs run"; }
     i64 entry = sm_rd64(file, 24);
-    sm_is_board = entry >= 0x40000000;                          // a bare program of #target virt lives in the RAM of the machine at 1 GB
+    // a bare program of `#target virt` lives in the RAM of the machine at 1 GB; a raw kernel may be linked low: its host says so (force_board)
+    sm_is_board = sm_want_board || entry >= 0x40000000;
     i64 phoff = sm_rd64(file, 32);
     i64 phentsize = (file[54] & 255) | ((file[55] & 255) << 8);
     i64 phnum = (file[56] & 255) | ((file[57] & 255) << 8);
@@ -2105,6 +2107,7 @@ struct Simu {
         sm_ram_wanted = ram_mb;
         return sm_load_now();
     }
+    static fnv force_board(bool on) { sm_want_board = on; }       // before load: run it on the empty machine even when it is linked low
     static String reload() { return sm_load_now(); }              // start the same program again
     static bool loaded() { return sm_ready; }
     static bool board() { return sm_is_board; }                   // an empty machine (#target), else a Linux program

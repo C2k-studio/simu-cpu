@@ -65,6 +65,7 @@ String[] ln_cmds() {
     c.push("/dir+|what is in a folder");
     c.push("/cd+|go to a folder");
     c.push("/load+|build or read a program");
+    c.push("/boot+|load on the empty machine");
     c.push("/run|run it (to the end or a stop)");
     c.push("/step+|one instruction (or N)");
     c.push("/regs|the registers");
