@@ -1,0 +1,16 @@
+// the same without any help: write to the register of the serial port yourself
+#target virt {
+    entry 0x40000000;
+    ram 0x40100000 1M;
+    stack 64K;
+    console 0x09000000;
+    exit 0x09100000;
+}
+
+char uart @ 0x09000000;          // a byte written here appears on the screen
+
+fnv main() {
+    char^ text = "bytes to the hardware\n";
+    int i = 0;
+    while text[i] != 0 { uart = text[i]; i += 1; }
+}

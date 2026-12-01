@@ -1,0 +1,25 @@
+// simu inside your own program: load a program, run a part of it, look at the machine, run the rest.
+//   jexcmp -I . examples/embed.jex -o embed && ./embed guest
+#import <stdlib>
+#import "simu"
+
+fnv main() {
+    String[] a = Env::args();
+    if a.len < 2 { jout << "usage: embed PROGRAM\n"; return; }
+    Simu::init();
+    String[] guest_args = arr(1);
+    guest_args.push(a[1] + "");
+    String why = Simu::load(a[1] + "", guest_args, 64);
+    if why.len > 0 { jout << "cannot load: " << why << "\n"; return; }
+    jout << "an empty machine: " << Simu::board() << "\n";
+
+    Simu::count_kinds(true);
+    Simu::run(100);                                   // the first hundred instructions
+    jout << "after " << Simu::count() << " instructions pc = " << Simu::hex(Simu::pc()) << ", sp = " << Simu::hex(Simu::sp()) << "\n";
+
+    Simu::run(0);                                     // the rest
+    jout << "ended: " << Simu::ended() << ", code " << Simu::exit_code() << ", " << Simu::count() << " instructions\n";
+    for k in 0..Simu::kinds() {
+        if Simu::kind_count(k) * 10 > Simu::count() { jout << "  " << Simu::kind_name(k) << ": " << Simu::kind_count(k) << "\n"; }
+    }
+}

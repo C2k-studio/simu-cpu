@@ -1,0 +1,38 @@
+#!/bin/sh
+# the tests of simu86 (needs jexcmp: JCMP=path; the ARM64 programs are built here and run inside simu86)
+set -eu
+cd "$(dirname "$0")"
+export JCMP="${JCMP:-jexcmp}"
+sh build.sh >/dev/null
+sh simu/test.sh                       # the engine alone
+S="$PWD/_out/simu86"
+E="$PWD/examples"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export HOME="$T" TMPDIR="$T"
+cd "$T"
+bad() { echo "simu86 test: $1"; [ -f o ] && cat o; exit 1; }
+run() { "$S" "$@" > o 2>&1; }
+P() { printf "$1" | "$S" > o 2>&1 || true; }
+"$S" set compiler "$JCMP" > o || bad "set compiler"
+[ "$("$S" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "version differs from VERSION"
+[ "$("$S" help | awk 'length($0) > 40' | wc -l | tr -d ' ')" = 0 ] || bad "a line of help is too long for a phone"
+run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
+run "$E/uart.jex" || bad "uart"; grep -q "bytes to the hardware" o || bad "uart: output"
+run demo || bad "demo"; grep -q "= 55" o && grep -q "branch (if)" o || bad "demo: output and report"
+printf '#import <stdlib>\nfnv main() { String[] a = Env::args(); double d = 1.5; jout << a[1] << " " << d * 2.0 << "\\n"; }\n' > p.jex
+run p.jex word || bad "a Linux program"; grep -qx "word 3.000000" o || bad "a Linux program: arguments and floating point"
+run stats "$E/hello.jex" || bad "stats"; grep -q "share of its instructions" o || bad "stats: report"
+printf '#import <stdlib>\nint main() { return 7; }\n' > c.jex
+rc=0; run c.jex || rc=$?; [ "$rc" = 7 ] || bad "the exit code of the program ($rc)"
+printf '#import <stdlib>\nfnv main() { int^ p = (int^)12345678; p[0] = 1; }\n' > f.jex
+rc=0; run f.jex || rc=$?; [ "$rc" = 139 ] && grep -q "no memory" o || bad "a bad address is told ($rc)"
+P "/load $E/hello.jex\n/step 3\n/regs\n/mem 0x40000000 8\n/info\n/exit\n"; grep -q "empty machine" o && grep -q "x28=" o && grep -q "pc " o && grep -q "7f 45 4c 46" o || bad "load, step, regs, mem"
+first=$(grep -m1 -o '0x400000b0' o || true); [ -n "$first" ] || bad "the entry address"
+P "/load $E/hello.jex\n/break 0x400000b0\n/step\n/reset\n/run\n/run\n/exit\n"; grep -q "ended with the code 0" o && grep -q "hello, machine" o || bad "run after a step"
+P "/load f.jex\n/run\n/regs\n/info\n/exit\n"; grep -q "stopped on a fault" o && grep -q "pc " o || bad "the prompt stays after a fault"
+P "/set ram 128\n/set ram 0\n/set cpu x86-64\n/set nothing 1\n/config\n/exit\n"; grep -q "ram = 128" o && grep -q "1 to 1024" o && grep -q "comes after ARM64" o && grep -q "no setting nothing" o || bad "settings"
+grep -qx "ram 128" "$T/.config/simu86/config" || bad "the settings are saved"
+P "/defaults\n/bogus\n/run\n/exit\n"; grep -q "unknown command bogus" o && grep -q "nothing is loaded" o || bad "defaults, unknown command, run without a program"
+printf 'not a program\n' > n.txt; rc=0; run n.txt || rc=$?; [ "$rc" = 2 ] || bad "a file that is no program"
+ls "$T" | grep -q "simu86_prog_" && bad "a built program must be deleted"
+echo "simu86 tests: ok"

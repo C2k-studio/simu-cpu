@@ -1,0 +1,480 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// simu86: a machine to run programs on and to look inside them. `simu86` opens its prompt; the same words work as commands:
+//   simu86 [run] PROG [ARGS]   simu86 stats PROG   simu86 demo   simu86 config | set NAME VALUE | help | version
+// The machine itself is the engine simu (a separate project); this file is the command line around it.
+// PROG is a .jex source (built with jexcmp) or an ARM64 static program: a Linux program, or a bare one (#target virt) that runs on the empty machine.
+#import <stdlib>
+#import "simu"                  // the engine: https://github.com/J2k-studio/simu  (build.sh finds it)
+
+bool g_eof;
+
+// a line from a pipe or a file (not a terminal)
+String read_text_line(bool hidden) {
+    String out = "";
+    char b[2];
+    while true {
+        i64 n = Sys::read(0, @b, 1);
+        if n <= 0 { g_eof = true; break; }
+        if b[0] == 10 { break; }
+        out.push(b[0]);
+    }
+    return out;
+}
+#import "s86_line"
+
+String s86_version() { return "0.1.0"; }
+
+// ---------------------------------------------------------------- settings: ~/.config/simu86/config, lines NAME VALUE
+String[] set_name;
+String[] set_val;
+String[] set_help;
+
+void cfg_one(String name, String value, String help) {
+    set_name.push(name + "");
+    set_val.push(value + "");
+    set_help.push(help + "");
+}
+
+String cfg_dir() {
+    switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { return h + "/.config/simu86"; } } Option::None: { } }
+    return ".simu86";
+}
+
+void cfg_defaults() {
+    set_name = arr(12); set_val = arr(12); set_help = arr(12);
+    cfg_one("cpu", "auto", "auto | arm64 (x86-64 comes next)");
+    cfg_one("ram", "64", "MB of the empty machine, 1..1024");
+    cfg_one("limit", "0", "stop after N instructions, 0 none");
+    cfg_one("regs", "changed", "/step shows: changed | all");
+    cfg_one("base", "hex", "numbers: hex | dec");
+    cfg_one("color", "on", "on | off");
+    cfg_one("report", "off", "a report after every run: off | on");
+    cfg_one("compiler", "jexcmp", "what builds a .jex file");
+}
+
+i64 cfg_find(String name) {
+    for i in 0..set_name.len { if set_name[i] == name { return i; } }
+    return 0 - 1;
+}
+
+String cfg(String name) { return set_val[cfg_find(name)] + ""; }
+
+i64 number_of(String s, bool^ ok) {
+    ok[0] = false;
+    if s.len == 0 { return 0; }
+    i64 v = 0;
+    i64 at = 0;
+    i64 base = 10;
+    if s.len > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') { base = 16; at = 2; }
+    while at < s.len {
+        i64 c = s[at] & 255;
+        i64 d = 99;
+        if c >= '0' && c <= '9' { d = c - '0'; }
+        else if c >= 'a' && c <= 'f' { d = c - 'a' + 10; }
+        else if c >= 'A' && c <= 'F' { d = c - 'A' + 10; }
+        if c == '_' { at += 1; continue; }
+        if d >= base { return 0; }
+        v = v * base + d;
+        at += 1;
+    }
+    ok[0] = true;
+    return v;
+}
+
+// is the value good for the setting: "" yes, else what is wrong
+String cfg_wrong(String name, String v) {
+    bool ok = false;
+    i64 n = number_of(v + "", @ok);
+    if name == "cpu" { if v == "auto" || v == "arm64" { return ""; } if v == "x86-64" { return "x86-64 comes after ARM64; today the tool jx86 runs x86-64 programs"; } return "cpu is auto or arm64"; }
+    if name == "ram" { if ok && n >= 1 && n <= 1024 { return ""; } return "ram is a number of MB from 1 to 1024"; }
+    if name == "limit" { if ok { return ""; } return "limit is a number (0: no limit)"; }
+    if name == "regs" { if v == "changed" || v == "all" { return ""; } return "regs is changed or all"; }
+    if name == "base" { if v == "hex" || v == "dec" { return ""; } return "base is hex or dec"; }
+    if name == "color" || name == "report" { if v == "on" || v == "off" { return ""; } return name + " is on or off"; }
+    if v.len == 0 { return name + " needs a value"; }
+    return "";
+}
+
+void cfg_load() {
+    cfg_defaults();
+    Result<String, Error> r = Fs::read_text(cfg_dir() + "/config");
+    if r.is_err() { return; }
+    String t = r.take();
+    String[] lines = t.split("\n");
+    for i in 0..lines.len {
+        String line = lines[i].trim();
+        i64 cut = line.find(" ");
+        if cut <= 0 { continue; }
+        String n = line.slice(0, cut);
+        String v = line.slice(cut + 1, line.len).trim();
+        i64 k = cfg_find(n + "");
+        if k >= 0 { String wrong = cfg_wrong(n + "", v + ""); if wrong.len == 0 { set_val[k] = v + ""; } }
+    }
+}
+
+void cfg_save() {
+    Dir::make_all(cfg_dir());
+    String t = "";
+    for i in 0..set_name.len { t = t + set_name[i] + " " + set_val[i] + "\n"; }
+    Result<i64, Error> w = Fs::write_text(cfg_dir() + "/config", t + "");
+    if w.is_err() { jerr << "simu86: the settings cannot be saved in " << cfg_dir() << "\n"; }
+}
+
+void cfg_show() {
+    jout << "settings (" << cfg_dir() << "/config):\n";
+    for i in 0..set_name.len {
+        String n = set_name[i] + "";
+        while n.len < 9 { n.push(' '); }
+        jout << "  " << n << set_val[i] << "\n";
+        jout << "           " << set_help[i] << "\n";
+    }
+}
+
+bool cfg_set(String name, String value) {
+    i64 k = cfg_find(name + "");
+    if k < 0 { jerr << "simu86: there is no setting " << name << " (/config shows them)\n"; return false; }
+    String wrong = cfg_wrong(name + "", value + "");
+    if wrong.len > 0 { jerr << "simu86: " << wrong << "\n"; return false; }
+    set_val[k] = value + "";
+    cfg_save();
+    jout << name << " = " << value << "\n";
+    return true;
+}
+
+// ---------------------------------------------------------------- colours and numbers
+String dim(String t) { if cfg("color") == "off" || Sys::isatty(1) != 0 { return t + ""; } return "\x1b[2m" + t + "\x1b[0m"; }
+
+String short_hex(i64 v) {
+    String full = Simu::hex(v);
+    i64 i = 0;
+    while i < full.len - 1 && full[i] == '0' { i += 1; }
+    return full.slice(i, full.len);
+}
+
+String num_text(i64 v) { if cfg("base") == "dec" { return stg(v); } return "0x" + short_hex(v); }
+
+String left_pad(String s, i64 w) { String r = s + ""; while r.len < w { r = " " + r; } return r; }
+String right_pad(String s, i64 w) { String r = s + ""; while r.len < w { r.push(' '); } return r; }
+
+void flush_out() { Sys::write(1, null, 0); }
+
+// ---------------------------------------------------------------- the machine that is loaded
+String m_source;                 // what the person loaded
+String m_elf;                    // the program that runs (built from the source when it is a .jex)
+bool m_built;                    // m_elf was made by us and is deleted at the end
+bool m_loaded;
+String[] m_args;
+
+String temp_folder() {
+    switch Env::get("TMPDIR") { Option::Some(t): { if t.len > 0 { return t + ""; } } Option::None: { } }
+    return ".";
+}
+
+void forget_built() {
+    if m_built { Fs::remove(m_elf + ""); }
+    m_built = false;
+}
+
+// load a source or a program: build it when it is a source
+bool open_program(String path) {
+    bool there = Fs::exists(path + "");
+    if !there { jerr << "simu86: " << path << " is not there\n"; return false; }
+    forget_built();
+    m_loaded = false;
+    m_source = path + "";
+    m_elf = path + "";
+    if path.ends_with(".jex") || path.ends_with(".jk") {
+        String out = temp_folder() + "/simu86_prog_" + stg(Sys::getpid());
+        String[] a = arr(4);
+        a.push(path + "");
+        a.push("-o");
+        a.push(out + "");
+        flush_out();
+        Result<i64, Error> pr = Proc::run(cfg("compiler"), a);
+        if pr.is_err() { jerr << "simu86: the compiler was not found (ex install jexcmp, or /set compiler PATH)\n"; return false; }
+        if pr.take() != 0 { return false; }
+        bool made = Fs::exists(out + "");
+        if !made { return false; }
+        m_elf = out;
+        m_built = true;
+    }
+    if m_args.len == 0 { m_args.push(path + ""); }
+    bool ok = false;
+    i64 ram = number_of(cfg("ram"), @ok);
+    m_loaded = told(Simu::load(m_elf + "", m_args, ram));
+    return m_loaded;
+}
+
+// the answer of the engine to a load: "" is good, else it is shown
+bool told(String why) {
+    if why.len == 0 { return true; }
+    jerr << "simu86: " << why << "\n";
+    if why.contains("x86-64") { jerr << "        today the tool jx86 runs x86-64 programs: jx86 run FILE\n"; }
+    return false;
+}
+
+void say_loaded() {
+    String what = "a Linux ARM64 program";
+    if Simu::board() { what = "a bare ARM64 program on the empty machine (RAM " + cfg("ram") + " MB)"; }
+    jout << "loaded " << m_source << ": " << what << ", starts at " << num_text(Simu::pc()) << "\n";
+}
+
+void report() {
+    jout << "what the program did (share of its instructions):\n";
+    i64 all = Simu::count(); if all < 1 { all = 1; }
+    i64 sum[32];
+    for k in 0..Simu::kinds() { sum[k] = Simu::kind_count(k); }
+    for rank in 0..Simu::kinds() {
+        i64 best = 0 - 1; i64 bc = 0;
+        for k in 0..Simu::kinds() { if sum[k] > bc { bc = sum[k]; best = k; } }
+        if best < 0 { break; }
+        i64 pm = bc * 1000 / all;
+        if pm == 0 { break; }                                  // the rest is under 0.1 %
+        String bar = "";
+        for i in 0..(int)(pm / 50) { bar.push('#'); }
+        jout << left_pad(stg(pm / 10) + "." + stg(pm % 10), 5) << "% " << right_pad(Simu::kind_name(best), 16) << bar << "\n";
+        sum[best] = 0;
+    }
+}
+
+// run until the program ends, a break point or the limit; false: it stopped before the end
+bool go_run() {
+    if Simu::ended() { jout << "the program has ended; /reset starts it again\n"; return true; }
+    bool ok = false;
+    i64 limit = number_of(cfg("limit"), @ok);
+    i64 start = Simu::count();
+    i64 t0 = Time::now_ms();
+    flush_out();
+    i64 why = Simu::run(limit);
+    i64 ms = Time::now_ms() - t0;
+    if why == 1 { jout << "\n[stopped at the break point " << num_text(Simu::pc()) << " after " << Simu::count() << " instructions]\n"; return false; }
+    if why == 2 { jout << "\n[stopped: the limit of " << limit << " instructions (/set limit 0 for none)]\n"; return false; }
+    if Simu::faulted() { jout << "[the machine stopped on a fault after " << Simu::count() << " instructions; /regs and /mem show it]\n"; }
+    else { jout << dim("[ended with the code " + stg(Simu::exit_code()) + ": " + stg(Simu::count()) + " instructions, " + stg(ms) + " ms]") << "\n"; }
+    if cfg("report") == "on" { report(); }
+    return true;
+}
+
+void show_regs() {
+    String line = "";
+    for i in 0..31 {
+        String one = right_pad("x" + stg(i), 4) + right_pad(num_text(Simu::reg(i)), 15);
+        line = line + one;
+        if i % 2 == 1 { jout << line << "\n"; line = ""; }
+    }
+    jout << line << "sp  " << num_text(Simu::sp()) << "\n";
+    jout << "pc  " << num_text(Simu::pc()) << "   flags N=" << Simu::flag_n() << " Z=" << Simu::flag_z() << " C=" << Simu::flag_c() << " V=" << Simu::flag_v() << "\n";
+    if Simu::board() { jout << "level EL" << Simu::level() << "   vbar " << num_text(Simu::vbar()) << "\n"; }
+}
+
+String word_hex(i64 w) { String f = Simu::hex(w); return f.slice(8, 16); }
+
+void do_steps(i64 n) {
+    i64 old[32];
+    for k in 0..n {
+        if Simu::ended() { jout << "the program has ended; /reset starts it again\n"; return; }
+        for i in 0..31 { old[i] = Simu::reg(i); }
+        i64 old_sp = Simu::sp();
+        i64 here = Simu::pc();
+        i64 w = Simu::word(here);
+        String what = "";
+        if w >= 0 { what = word_hex(w) + "  " + Simu::kind_name(Simu::kind_of(w)); }
+        jout << num_text(here) << "  " << what << "\n";
+        flush_out();
+        Simu::step();
+        flush_out();
+        if cfg("regs") == "all" { show_regs(); continue; }
+        String changed = "";
+        for i in 0..31 { if Simu::reg(i) != old[i] { changed = changed + "  x" + stg(i) + "=" + num_text(Simu::reg(i)); } }
+        if Simu::sp() != old_sp { changed = changed + "  sp=" + num_text(Simu::sp()); }
+        if changed.len > 0 { jout << dim("   " + changed) << "\n"; }
+    }
+}
+
+void show_mem(i64 a, i64 n) {
+    if n < 1 { n = 64; }
+    if n > 4096 { n = 4096; }
+    i64 at = a;
+    while at < a + n {
+        String bytes = "";
+        String text = "";
+        for i in 0..8 {
+            i64 v = Simu::byte(at + i);
+            if v < 0 { bytes = bytes + ".. "; text.push(' '); continue; }
+            String two = Simu::hex(v).slice(14, 16);
+            bytes = bytes + two + " ";
+            if v >= 32 && v < 127 { text.push((char)v); } else { text.push('.'); }
+        }
+        jout << left_pad(short_hex(at), 8) << "  " << bytes << text << "\n";
+        at += 8;
+    }
+}
+
+void info() {
+    if !m_loaded { jout << "nothing is loaded: /load FILE, or /demo\n"; return; }
+    String what = "a Linux ARM64 program";
+    if Simu::board() { what = "a bare program on the empty machine"; }
+    jout << m_source << ": " << what << "\n";
+    jout << "now at " << num_text(Simu::pc()) << ", " << Simu::count() << " instructions run\n";
+    if Simu::ended() { jout << "it has ended (code " << Simu::exit_code() << "); /reset starts again\n"; }
+    for i in 0..Simu::breaks() { jout << "break point " << num_text(Simu::break_at(i)) << "\n"; }
+}
+
+String demo_source() {
+    return "// the demo of simu86: a program for a machine without an operating system\n#target virt {\n    entry 0x40000000;\n    ram 0x40100000 1M;\n    stack 64K;\n    console 0x09000000;\n    exit 0x09100000;\n}\n#import <stdlib>\n\nfnv main() {\n    jout << \"hello from an empty machine\\n\";\n    int sum = 0;\n    for i in 1..11 { sum += i; }\n    jout << \"1 + 2 + ... + 10 = \" << sum << \"\\n\";\n}\n";
+}
+
+bool open_demo() {
+    String src = temp_folder() + "/simu86_demo.jex";
+    Fs::write_text(src + "", demo_source());
+    jout << demo_source() << "\n";
+    m_args = arr(4);
+    return open_program(src + "");
+}
+
+void help() {
+    jout << "simu86 " << s86_version() << ": run a program and look\n";
+    jout << "inside the machine (ARM64)\n\n";
+    jout << "  /load FILE    a .jex or a program\n";
+    jout << "  /run          run it\n";
+    jout << "  /step [N]     one instruction\n";
+    jout << "  /regs         the registers\n";
+    jout << "  /mem A [N]    memory at A\n";
+    jout << "  /break A      stop there\n";
+    jout << "  /break off    no break points\n";
+    jout << "  /stats        run and report\n";
+    jout << "  /reset        start again\n";
+    jout << "  /info         what is loaded\n";
+    jout << "  /demo         try it now\n";
+    jout << "  /config       settings\n";
+    jout << "  /set N V      change one\n";
+    jout << "  /defaults     forget settings\n";
+    jout << "  /exit         leave\n\n";
+    jout << "As commands:\n";
+    jout << "  simu86 FILE [ARGS]\n";
+    jout << "  simu86 stats FILE\n";
+    jout << "  simu86 demo | config\n";
+}
+
+bool need() {
+    if !m_loaded { jout << "nothing is loaded: /load FILE, or /demo\n"; return false; }
+    return true;
+}
+
+// one line of the prompt; false: leave
+bool command(String line) {
+    String[] w = arr(8);
+    String[] parts = line.split(" ");
+    for i in 0..parts.len { if parts[i].len > 0 { w.push(parts[i] + ""); } }
+    if w.len == 0 { return true; }
+    String c = w[0] + "";
+    if c.starts_with("/") { c = c.slice(1, c.len); }
+    if c == "exit" || c == "quit" || c == "q" { return false; }
+    if c == "help" || c.len == 0 { help(); }
+    else if c == "load" {
+        if w.len < 2 { jout << "/load FILE\n"; return true; }
+        m_args = arr(4);
+        for i in 1..w.len { m_args.push(w[i] + ""); }
+        if open_program(w[1] + "") { say_loaded(); }
+    }
+    else if c == "demo" { if open_demo() { say_loaded(); jout << "now try  /step 3  or  /run\n"; } }
+    else if c == "run" { if need() { go_run(); } }
+    else if c == "reset" { if need() { m_loaded = told(Simu::reload()); if m_loaded { say_loaded(); } } }
+    else if c == "step" || c == "s" {
+        if need() {
+            i64 n = 1;
+            if w.len > 1 { bool ok = false; n = number_of(w[1] + "", @ok); if !ok || n < 1 { n = 1; } }
+            if n > 1000 { n = 1000; jout << "(1000 at most)\n"; }
+            do_steps(n);
+        }
+    }
+    else if c == "regs" { if need() { show_regs(); } }
+    else if c == "mem" {
+        if need() {
+            bool ok = false;
+            i64 a = 0;
+            if w.len > 1 { a = number_of(w[1] + "", @ok); }
+            if !ok { jout << "/mem ADDRESS [bytes]    /mem 0x40100000 64\n"; return true; }
+            i64 n = 64;
+            if w.len > 2 { bool ok2 = false; n = number_of(w[2] + "", @ok2); }
+            show_mem(a, n);
+        }
+    }
+    else if c == "break" {
+        if w.len > 1 && w[1] == "off" { Simu::clear_breaks(); jout << "no break points\n"; return true; }
+        if w.len < 2 { for i in 0..Simu::breaks() { jout << num_text(Simu::break_at(i)) << "\n"; } if Simu::breaks() == 0 { jout << "/break ADDRESS\n"; } return true; }
+        bool ok = false;
+        i64 a = number_of(w[1] + "", @ok);
+        if !ok { jout << "/break ADDRESS    /break 0x40000040\n"; return true; }
+        Simu::add_break(a);
+        jout << "break point " << num_text(a) << "\n";
+    }
+    else if c == "stats" {
+        if need() {
+            if Simu::ended() { m_loaded = told(Simu::reload()); }
+            Simu::count_kinds(true);
+            go_run();
+            Simu::count_kinds(false);
+            if cfg("report") != "on" { report(); }
+        }
+    }
+    else if c == "info" { info(); }
+    else if c == "config" { cfg_show(); }
+    else if c == "set" { if w.len < 3 { jout << "/set NAME VALUE    (/config shows the names)\n"; } else { cfg_set(w[1] + "", w[2] + ""); } }
+    else if c == "defaults" { cfg_defaults(); cfg_save(); jout << "the settings are the first ones again\n"; }
+    else { jout << "unknown command " << c << " (/help; type / for the list)\n"; }
+    return true;
+}
+
+i64 main() {
+    Simu::init();
+    m_args = arr(4);
+    cfg_load();
+    String[] a = Env::args();
+    if a.len < 2 {                                                 // the prompt
+        ln_history = arr(32);
+        if Sys::isatty(0) == 0 { jout << "simu86 " << s86_version() << "  (type / for the commands, /demo to try)\n"; }
+        while true {
+            String line = read_prompt_line();
+            if ln_leave && line.len == 0 { break; }
+            if ln_leave && Sys::isatty(0) == 0 { break; }
+            bool more = command(line + "");
+            flush_out();
+            if !more { break; }
+            if ln_leave { break; }
+        }
+        forget_built();
+        return 0;
+    }
+    String c = a[1] + "";
+    if c == "help" || c == "--help" || c == "-h" { help(); return 0; }
+    if c == "version" || c == "--version" || c == "-V" { jout << "simu86 " << s86_version() << "\n"; return 0; }
+    if c == "config" { cfg_show(); return 0; }
+    if c == "set" { if a.len < 4 { jerr << "simu86 set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
+    i64 at = 1;
+    bool stats = false;
+    bool demo = false;
+    if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; at = 2; }
+    if c == "demo" { demo = true; }
+    bool opened = false;
+    if demo { opened = open_demo(); }
+    else {
+        if at >= a.len { jerr << "simu86: which program? (simu86 help)\n"; return 2; }
+        for i in at..a.len { m_args.push(a[i] + ""); }
+        opened = open_program(a[at] + "");
+    }
+    if !opened { forget_built(); return 2; }
+    if stats || demo { Simu::count_kinds(true); }
+    flush_out();
+    bool ok = false;
+    i64 limit = number_of(cfg("limit"), @ok);
+    i64 why = Simu::run(limit);
+    i64 code = Simu::exit_code();
+    if why == 2 { jerr << "simu86: the limit of " << limit << " instructions is reached\n"; code = 124; }
+    forget_built();
+    if demo { jout << "[ended with the code " << code << ": " << Simu::count() << " instructions]\n"; }
+    bool always = cfg("report") == "on";
+    if stats || demo || always { report(); }
+    return (int)code;
+}

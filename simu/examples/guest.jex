@@ -1,0 +1,15 @@
+// a program for the empty machine, to be run by embed.jex
+#target virt {
+    entry 0x40000000;
+    ram 0x40100000 1M;
+    stack 64K;
+    console 0x09000000;
+    exit 0x09100000;
+}
+#import <stdlib>
+
+fnv main() {
+    int sum = 0;
+    for i in 1..101 { sum += i; }
+    jout << "guest says: " << sum << "\n";
+}

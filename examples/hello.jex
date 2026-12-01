@@ -1,0 +1,14 @@
+// a program for an empty machine (no operating system):   simu86 examples/hello.jex
+#target virt {
+    entry 0x40000000;
+    ram 0x40100000 1M;
+    stack 64K;
+    console 0x09000000;
+    exit 0x09100000;
+}
+#import <stdlib>
+
+fnv main() {
+    jout << "hello, machine\n";
+    jout << 6 * 7 << "\n";
+}
