@@ -1,0 +1,17 @@
+// NEON and byte order instructions, compared with the real machine
+#import <stdlib>
+fnv main() {
+    int a[64]; int b[64]; flt x[64]; flt y[64]; double p[32]; double q[32];
+    for i in 0..64 { a[i] = i * 7 - 100; b[i] = 300 - i * 3; x[i] = (flt)i * 0.5; y[i] = (flt)(64 - i) * 0.25; }
+    for i in 0..32 { p[i] = (double)i * 1.5; q[i] = (double)i - 7.0; }
+    int s = 0; int c[64];
+    for i in 0..64 { c[i] = a[i] + b[i]; }
+    for i in 0..64 { c[i] = c[i] * a[i]; }
+    for i in 0..64 { s += c[i]; }
+    for i in 0..64 { if a[i] > b[i] { c[i] = 1; } else { c[i] = 0; } }
+    for i in 0..64 { s += c[i]; }
+    flt fs = 0.0; for i in 0..64 { fs += x[i] * y[i]; }
+    double ds = 0.0; for i in 0..32 { ds += p[i] * q[i]; }
+    for i in 0..64 { s = s xor (a[i] & b[i]); }
+    jout << s << " " << fs << " " << ds << "\n";
+}

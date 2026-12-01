@@ -56,4 +56,9 @@ K
 run "$T/k.jex" || bad "a raw kernel"; grep -qx "K!" o || bad "a raw kernel: output"
 "$JCMP" "$T/k.jex" -o "$T/k.elf" >/dev/null 2>&1 && run boot "$T/k.elf" && grep -qx "K!" o || bad "boot of a built kernel"
 ls "$T" | grep -q "simu86_prog_" && bad "a built program must be deleted"
+# the install script: from a folder that stands for a release, with the checksum; a wrong checksum installs nothing
+R="$T/rel"; mkdir -p "$R"; cp "$S" "$R/simu86"; ( cd "$R" && sha256sum simu86 > SHA256SUMS )
+SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin" > o 2>&1 || bad "install.sh"; [ "$("$T/bin/simu86" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "the installed program"
+echo "0000000000000000000000000000000000000000000000000000000000000000  simu86" > "$R/SHA256SUMS"
+SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin2" > o 2>&1 && bad "a wrong checksum must be refused"; [ ! -e "$T/bin2/simu86" ] || bad "nothing may be installed"
 echo "simu86 tests: ok"

@@ -45,4 +45,16 @@ printf '#import <stdlib>\nfnv main() { int^ p = (int^)12345678; p[0] = 1; }\n' >
 "$JCMP" "$T/fault.jex" -o "$T/fault" >/dev/null 2>"$T/o" || bad "fault program"
 "$T/t" "$T/guest" "$T/fault" > "$T/o" 2>&1 || bad "interface"
 grep -q "the host goes on" "$T/o" || bad "the host must go on after a fault"
+# vector (NEON) and byte order instructions: the same answer as the real machine
+"$JCMP" examples/vectors.jex -o "$T/vec" >/dev/null 2>"$T/o" || bad "the vector program does not build"
+cat > "$T/h.jex" <<'JEX'
+#import <stdlib>
+#import "simu"
+fnv main() { Simu::init(); String[] a = Env::args(); String w = Simu::load(a[1] + "", a, 64); if w.len > 0 { jout << w << "\n"; Sys::exit(2); } Simu::run(0); Sys::exit((int)Simu::exit_code()); }
+JEX
+"$JCMP" -I "$D" "$T/h.jex" -o "$T/h" >/dev/null 2>"$T/o" || bad "the runner does not build"
+if [ "$(uname -m)" = aarch64 ]; then
+    "$T/vec" > "$T/real" 2>&1; "$T/h" "$T/vec" > "$T/o" 2>&1 || bad "vector instructions"
+    cmp -s "$T/o" "$T/real" || bad "vector results differ from the real machine: $(cat "$T/real")"
+fi
 echo "simu tests: ok"

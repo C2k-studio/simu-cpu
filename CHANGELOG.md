@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+* **Added:** the engine simu 0.2.0: the vector (NEON) instructions that compilers use, `rev16` / `rev32`, more system calls (files, folders, pipes, sockets), so many more programs run.
+* **Added:** `install.sh` and releases in this repository.
+
 ## 0.1.2
 * **Added:** `boot` (`/boot FILE`, `simu86 boot KERNEL.elf`); engine `Simu::force_board`.
 * **Fixed:** a raw kernel (`#!library`) was run as a Linux program ("no memory", "msr daifclr is not simulated"): it now runs on the empty machine.

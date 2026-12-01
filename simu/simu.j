@@ -1,4 +1,4 @@
-// simu 0.1.0 -- a machine simulator you can put into your own program.   #import <simu>      (license: MPL-2.0)
+// simu 0.2.0 -- a machine simulator you can put into your own program.   #import <simu>      (license: MPL-2.0)
 //   Simu::init();
 //   String why = Simu::load("hello.elf", args, 64);        // a static ARM64 program, or a bare #target virt one (64 MB of RAM)
 //   if why.len == 0 { while Simu::step() { } jout << Simu::exit_code() << "\n"; }
@@ -1329,7 +1329,30 @@ void sm_syscall_guest() {
         sm_next_map = sm_next_map + len + 4096;
         sm_add_region(at, len);
         ret = at;
-    } else if nr == 215 || nr == 226 || nr == 134 || nr == 135 || nr == 132 || nr == 98 || nr == 233 { ret = 0; }
+    } else if nr == 34 || nr == 35 || nr == 48 {          // mkdirat, unlinkat, faccessat(dirfd, path, ...)
+        i64 h = sm_host_of(a1, 1);
+        if h == 0 { ret = 0 - 14; } else { ret = Sys::call(nr, a0, h, a2, 0, 0, 0); }
+    } else if nr == 38 {                                 // renameat(dirfd, from, dirfd, to)
+        i64 h = sm_host_of(a1, 1);
+        i64 h2 = sm_host_of(a3, 1);
+        if h == 0 || h2 == 0 { ret = 0 - 14; } else { ret = Sys::call(38, a0, h, a2, h2, 0, 0); }
+    } else if nr == 123 {                                // sched_getaffinity: one core
+        i64 h = sm_host_of(a2, 8);
+        if h == 0 { ret = 0 - 14; } else { i64^ m = (i64^)h; m[0] = 1; ret = 8; }
+    } else if nr == 198 { ret = Sys::call(198, a0, a1, a2, 0, 0, 0); }                                 // socket
+    else if nr == 200 || nr == 203 { ret = Sys::call(nr, a0, sm_host_of(a1, a2), a2, 0, 0, 0); }       // bind, connect
+    else if nr == 204 || nr == 205 { ret = Sys::call(nr, a0, sm_host_of(a1, 16), sm_host_of(a2, 4), 0, 0, 0); }   // getsockname, getpeername
+    else if nr == 201 || nr == 210 { ret = Sys::call(nr, a0, a1, 0, 0, 0, 0); }                        // listen, shutdown
+    else if nr == 202 || nr == 242 {                                                                    // accept, accept4
+        i64 h1 = 0; i64 h2 = 0;
+        if a1 != 0 { h1 = sm_host_of(a1, 16); h2 = sm_host_of(a2, 4); }
+        ret = Sys::call(nr, a0, h1, h2, a3, 0, 0);
+    } else if nr == 208 { ret = Sys::call(208, a0, a1, a2, sm_host_of(a3, sm_X[4]), sm_X[4], 0); }      // setsockopt
+    else if nr == 206 { i64 h5 = 0; if sm_X[4] != 0 { h5 = sm_host_of(sm_X[4], sm_X[5]); } ret = Sys::call(206, a0, sm_host_of(a1, a2), a2, a3, h5, sm_X[5]); }   // sendto
+    else if nr == 207 { i64 h5 = 0; i64 h6 = 0; if sm_X[4] != 0 { h5 = sm_host_of(sm_X[4], 16); h6 = sm_host_of(sm_X[5], 4); } ret = Sys::call(207, a0, sm_host_of(a1, a2), a2, a3, h5, h6); }   // recvfrom
+    else if nr == 199 { ret = 0 - 38; }
+    else if nr == 59 { ret = Sys::call(59, sm_host_of(a0, 8), a1, 0, 0, 0, 0); }                       // pipe2
+    else if nr == 215 || nr == 226 || nr == 134 || nr == 135 || nr == 132 || nr == 98 || nr == 233 { ret = 0; }
     else if nr == 172 || nr == 178 { ret = Sys::call(172, 0, 0, 0, 0, 0, 0); }
     else if nr == 174 || nr == 175 || nr == 176 || nr == 177 { ret = 0; }
     else {
@@ -1819,6 +1842,12 @@ void sm_do_dp_register(i64 w) {
                 i64 r = 0;
                 for i in 0..ds { if ((a >> i) & 1) == 1 { r = r | (1 << (ds - 1 - i)); } }
                 sm_setx(rd, r, sf);
+            } else if opcode == 1 {                     // rev16: the two bytes of every 16 bits change places
+                sm_setx(rd, (sm_lsr(a, 8) & 0x00FF00FF00FF00FF) | ((a & 0x00FF00FF00FF00FF) << 8), sf);
+            } else if opcode == 2 && sf == 1 {          // rev32: the bytes of each half turn round
+                i64 r = 0;
+                for i in 0..4 { r = r | (((a >> (8 * i)) & 255) << (8 * (3 - i))) | (((a >> (32 + 8 * i)) & 255) << (32 + 8 * (3 - i))); }
+                sm_setx(rd, r, sf);
             } else if (opcode == 2 && sf == 0) || (opcode == 3 && sf == 1) {     // rev
                 i64 r = 0;
                 i64 nb = ds / 8;
@@ -1855,6 +1884,196 @@ i64 sm_fetch(i64 at) {
 bool sm_s86_count;                  // count the kinds of instructions (stats)
 i64 sm_skinds[20];
 
+// ---------------------------------------------------------------- Advanced SIMD (NEON): what compilers use for loops over arrays
+i64 sm_vlo;                                       // the result that is being built
+i64 sm_vhi;
+
+i64 sm_ones(i64 bits) { if bits >= 64 { return 0 - 1; } return (1 << bits) - 1; }
+// lane i of `bits` bits of register r
+i64 sm_lane(i64 r, i64 i, i64 bits) {
+    i64 per = 64 / bits;
+    i64 half = sm_VL[r];
+    if i >= per { half = sm_VH[r]; i -= per; }
+    return sm_lsr(half, i * bits) & sm_ones(bits);
+}
+void sm_put(i64 i, i64 bits, i64 v) {
+    i64 per = 64 / bits;
+    bool high = i >= per;
+    if high { i -= per; }
+    i64 mask = sm_ones(bits) << (i * bits);
+    i64 part = (v & sm_ones(bits)) << (i * bits);
+    if high { sm_vhi = (sm_vhi & (mask xor (0 - 1))) | part; } else { sm_vlo = (sm_vlo & (mask xor (0 - 1))) | part; }
+}
+void sm_vdone(i64 rd, i64 q) {
+    sm_VL[rd] = sm_vlo;
+    if q == 1 { sm_VH[rd] = sm_vhi; } else { sm_VH[rd] = 0; }
+}
+double sm_vf(i64 bits_value, i64 bits) { if bits == 32 { return sm_s_to_d(bits_value); } return Math::from_bits(bits_value); }
+i64 sm_vb(double d, i64 bits) { if bits == 32 { return sm_d_to_s(d); } return Math::to_bits(d); }
+
+// true: the instruction was done
+bool sm_do_vec(i64 w) {
+    i64 rd = w & 31;
+    i64 rn = (w >> 5) & 31;
+    i64 rm = (w >> 16) & 31;
+    i64 q = (w >> 30) & 1;
+    i64 imm5 = rm;
+    i64 bits = 8;
+    if (imm5 & 1) == 0 { bits = 16; if (imm5 & 2) == 0 { bits = 32; if (imm5 & 4) == 0 { bits = 64; } } }
+    i64 shift = 1;
+    if bits == 16 { shift = 2; } else if bits == 32 { shift = 3; } else if bits == 64 { shift = 4; }
+    sm_vlo = 0;
+    sm_vhi = 0;
+    if (w & 0xBFE0FC00) == 0x0E000C00 {                     // dup Vd.T, Rn
+        i64 v = sm_getx(rn, 1);
+        i64 n = (64 << q) / bits;
+        for i in 0..n { sm_put(i, bits, v); }
+        sm_vdone(rd, q);
+        return true;
+    }
+    if (w & 0xFFE0FC00) == 0x4E001C00 {                     // ins Vd.T[i], Rn
+        sm_vlo = sm_VL[rd];
+        sm_vhi = sm_VH[rd];
+        sm_put(imm5 >> shift, bits, sm_getx(rn, 1));
+        sm_vdone(rd, 1);
+        return true;
+    }
+    if (w & 0xBFE0FC00) == 0x0E003C00 {                     // umov Rd, Vn.T[i]
+        i64 sf = 0;
+        if bits == 64 { sf = 1; }
+        sm_setx(rd, sm_lane(rn, imm5 >> shift, bits), sf);
+        return true;
+    }
+    if (w & 0xBFE0FC00) == 0x0E002C00 {                     // smov Rd, Vn.T[i]
+        i64 v = sm_sx(sm_lane(rn, imm5 >> shift, bits), bits);
+        sm_setx(rd, v, q);
+        return true;
+    }
+    if (w & 0x9FF80C00) == 0x0F000400 {                     // movi / mvni with an immediate of bytes or words
+        i64 imm8 = (((w >> 16) & 7) << 5) | ((w >> 5) & 31);
+        i64 cmode = (w >> 12) & 15;
+        i64 op = (w >> 29) & 1;
+        if cmode == 14 && op == 0 { for i in 0..(8 << q) { sm_put(i, 8, imm8); } sm_vdone(rd, q); return true; }
+        if cmode == 14 && op == 1 {
+            i64 v = 0;
+            for k in 0..8 { if ((imm8 >> k) & 1) == 1 { v = v | (255 << (8 * k)); } }
+            sm_vlo = v; sm_vhi = v; sm_vdone(rd, q); return true;
+        }
+        if (cmode & 9) == 0 {
+            i64 v = imm8 << (8 * (cmode >> 1));
+            if op == 1 { v = v xor (0 - 1); }
+            for i in 0..(2 << q) { sm_put(i, 32, v); }
+            sm_vdone(rd, q);
+            return true;
+        }
+        return false;
+    }
+    if (w & 0xBFE0FC00) == 0x0E809400 {                     // sdot Vd.2s/4s, Vn.8b/16b, Vm.8b/16b
+        for i in 0..(2 << q) {
+            i64 sum = sm_lane(rd, i, 32);
+            for k in 0..4 { sum += sm_sx(sm_lane(rn, i * 4 + k, 8), 8) * sm_sx(sm_lane(rm, i * 4 + k, 8), 8); }
+            sm_put(i, 32, sum);
+        }
+        sm_vdone(rd, q);
+        return true;
+    }
+    if (w & 0xBFFFFC00) == 0x0E205800 {                     // cnt: the bits set in each byte
+        for i in 0..(8 << q) {
+            i64 v = sm_lane(rn, i, 8);
+            i64 c = 0;
+            for k in 0..8 { c += (v >> k) & 1; }
+            sm_put(i, 8, c);
+        }
+        sm_vdone(rd, q);
+        return true;
+    }
+    if (w & 0xBF3FFC00) == 0x0E31B800 {                     // addv: the sum of the lanes
+        i64 b = 8 << ((w >> 22) & 3);
+        i64 sum = 0;
+        for i in 0..((64 << q) / b) { sum += sm_lane(rn, i, b); }
+        sm_VL[rd] = sum & sm_ones(b);
+        sm_VH[rd] = 0;
+        return true;
+    }
+    if (w & 0x9F200400) == 0x0E200400 {                     // three registers of the same kind
+        i64 u = (w >> 29) & 1;
+        i64 size = (w >> 22) & 3;
+        i64 opc = (w >> 11) & 31;
+        if opc == 3 {                                       // and bic orr orn / eor bsl bit bif, on the whole register
+            i64 al = sm_VL[rn]; i64 ah = sm_VH[rn]; i64 bl = sm_VL[rm]; i64 bh = sm_VH[rm]; i64 dl = sm_VL[rd]; i64 dh = sm_VH[rd];
+            if u == 0 && size == 0 { sm_vlo = al & bl; sm_vhi = ah & bh; }
+            else if u == 0 && size == 1 { sm_vlo = al & (bl xor (0 - 1)); sm_vhi = ah & (bh xor (0 - 1)); }
+            else if u == 0 && size == 2 { sm_vlo = al | bl; sm_vhi = ah | bh; }
+            else if u == 0 { sm_vlo = al | (bl xor (0 - 1)); sm_vhi = ah | (bh xor (0 - 1)); }
+            else if size == 0 { sm_vlo = al xor bl; sm_vhi = ah xor bh; }
+            else if size == 1 { sm_vlo = bl xor ((bl xor al) & dl); sm_vhi = bh xor ((bh xor ah) & dh); }
+            else if size == 2 { sm_vlo = dl xor ((dl xor al) & bl); sm_vhi = dh xor ((dh xor ah) & bh); }
+            else { sm_vlo = dl xor ((dl xor al) & (bl xor (0 - 1))); sm_vhi = dh xor ((dh xor ah) & (bh xor (0 - 1))); }
+            sm_vdone(rd, q);
+            return true;
+        }
+        if opc >= 24 {                                      // floating point: 4s / 2s / 2d
+            i64 b = 32;
+            if (size & 1) == 1 { b = 64; }
+            i64 high = size >> 1;
+            for i in 0..((64 << q) / b) {
+                double x = sm_vf(sm_lane(rn, i, b), b);
+                double y = sm_vf(sm_lane(rm, i, b), b);
+                double r = 0.0;
+                if opc == 26 && u == 0 && high == 0 { r = x + y; }
+                else if opc == 26 && u == 0 { r = x - y; }
+                else if opc == 27 && u == 1 { r = x * y; }
+                else if opc == 31 && u == 1 && high == 0 { r = x / y; }
+                else if opc == 25 && u == 0 && high == 0 { r = sm_vf(sm_lane(rd, i, b), b) + x * y; }
+                else if opc == 25 && u == 0 { r = sm_vf(sm_lane(rd, i, b), b) - x * y; }
+                else if opc == 30 && u == 0 && high == 0 { r = x; if y > x { r = y; } }
+                else if opc == 30 && u == 0 { r = x; if y < x { r = y; } }
+                else if opc == 26 && u == 1 && high == 1 { r = x - y; if r < 0.0 { r = 0.0 - r; } }
+                else { return false; }
+                sm_put(i, b, sm_vb(r, b));
+            }
+            sm_vdone(rd, q);
+            return true;
+        }
+        i64 b = 8 << size;
+        for i in 0..((64 << q) / b) {
+            i64 x = sm_lane(rn, i, b);
+            i64 y = sm_lane(rm, i, b);
+            i64 sx = sm_sx(x, b);
+            i64 sy = sm_sx(y, b);
+            i64 r = 0;
+            if opc == 16 && u == 0 { r = x + y; }
+            else if opc == 16 { r = x - y; }
+            else if opc == 19 && u == 0 { r = x * y; }
+            else if opc == 18 && u == 0 { r = sm_lane(rd, i, b) + x * y; }
+            else if opc == 18 { r = sm_lane(rd, i, b) - x * y; }
+            else if opc == 17 && u == 1 { if x == y { r = 0 - 1; } }
+            else if opc == 17 { if (x & y) != 0 { r = 0 - 1; } }
+            else if opc == 6 && u == 0 { if sx > sy { r = 0 - 1; } }
+            else if opc == 7 && u == 0 { if sx >= sy { r = 0 - 1; } }
+            else if opc == 6 { if sm_ult(y, x) { r = 0 - 1; } }
+            else if opc == 7 { if !sm_ult(x, y) { r = 0 - 1; } }
+            else if opc == 12 && u == 0 { r = x; if sy > sx { r = y; } }
+            else if opc == 13 && u == 0 { r = x; if sy < sx { r = y; } }
+            else if opc == 12 { r = x; if sm_ult(x, y) { r = y; } }
+            else if opc == 13 { r = x; if sm_ult(y, x) { r = y; } }
+            else if opc == 8 {                              // sshl / ushl: the amount is the signed low byte
+                i64 by = sm_sx(y & 255, 8);
+                if by >= 64 { r = 0; }
+                else if by >= 0 { r = x << by; }
+                else if u == 0 { if by <= 0 - 64 { by = 0 - 63; } r = sx >> (0 - by); }
+                else if by <= 0 - 64 { r = 0; }
+                else { r = sm_lsr(x, 0 - by); }
+            }
+            else { return false; }
+            sm_put(i, b, r);
+        }
+        sm_vdone(rd, q);
+        return true;
+    }
+    return false;
+}
+
 void sm_step() {
     if sm_sysmode { if sm_check_irq() { sm_pc = sm_next_pc; } }
     i64 w = 0;
@@ -1880,7 +2099,7 @@ void sm_step() {
     else if (op0 & 5) == 4 { sm_do_loadstore(w); }         // x1x0: loads and stores
     else if (op0 & 7) == 5 { sm_do_dp_register(w); }       // x101: data processing, register
     else if (w & 0x7E000000) == 0x1E000000 { sm_do_fp(w); }                  // scalar floating point
-    else { sm_bad(w, "vector instruction"); }
+    else if !sm_do_vec(w) { sm_bad(w, "vector instruction"); }
     if sm_aborted { sm_aborted = false; }                       // a failed access: next_pc is the vector (the instruction is tried again after eret)
     if sm_s86_broke { return; }                              // pc stays on the instruction that failed
     sm_pc = sm_next_pc;
@@ -2086,7 +2305,7 @@ String sm_place(char^ file, i64 fsize) {
 }
 
 struct Simu {
-    static String version() { return "0.1.0"; }
+    static String version() { return "0.2.0"; }
 
     // call once at the start of your program
     static fnv init() {
