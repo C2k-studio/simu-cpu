@@ -56,6 +56,26 @@ K
 run "$T/k.jex" || bad "a raw kernel"; grep -qx "K!" o || bad "a raw kernel: output"
 "$JCMP" "$T/k.jex" -o "$T/k.elf" >/dev/null 2>&1 && run boot "$T/k.elf" && grep -qx "K!" o || bad "boot of a built kernel"
 ls "$T" | grep -q "simu86_prog_" && bad "a built program must be deleted"
+# a kernel linked in the RAM of the machine (#target virt): after it writes far up in the RAM it must still run its own code
+cat > "$T/h.jex" <<'K'
+#target virt {
+    entry 0x40000000;
+    ram 0x40100000 32M;
+    stack 64K;
+    console 0x09000000;
+    exit 0x09100000;
+}
+char uart @ 0x09000000;
+void main() {
+    i64^ far = (i64^)0x41F00000;
+    far^ = 7;
+    if far^ == 7 { uart = 'O'; uart = 'K'; uart = 10; }
+}
+K
+"$JCMP" "$T/h.jex" -o "$T/h.elf" >/dev/null 2>&1 || bad "build of a kernel in the RAM"
+run boot "$T/h.elf" && grep -qx "OK" o || bad "a kernel in the RAM that writes far up"
+printf '#target virt {\n    entry 0x40000000;\n    ram 0x40100000 64M;\n    stack 64K;\n    console 0x09000000;\n    exit 0x09100000;\n}\nvoid main() { i64^ end = (i64^)0x44000000; end^ = 1; }\n' > "$T/p.jex"
+"$JCMP" "$T/p.jex" -o "$T/p.elf" >/dev/null 2>&1 || bad "build of p"; run boot "$T/p.elf" || true; grep -q "the RAM of the machine ends" o || bad "a write past the RAM says where it ends"
 # the install script: from a folder that stands for a release, with the checksum; a wrong checksum installs nothing
 R="$T/rel"; mkdir -p "$R"; cp "$S" "$R/simu86"; ( cd "$R" && sha256sum simu86 > SHA256SUMS )
 SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin" > o 2>&1 || bad "install.sh"; [ "$("$T/bin/simu86" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "the installed program"

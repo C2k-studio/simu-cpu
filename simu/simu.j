@@ -97,6 +97,7 @@ void sm_tty_restore() {
 
 String sm_engine_version() { return "0.14.0"; }
 
+bool sm_is_board;
 // at the prompt of simu86 a fault of the program must not end simu86: the machine stops and the person can look at it
 bool sm_s86_stay;                   // true: a fault stops the machine; false: it ends simu86 with the code
 bool sm_s86_broke;                  // the machine stopped because of a fault
@@ -158,6 +159,10 @@ i64 sm_fault(i64 addr, String what) {
     if !sm_s86_broke {
         cerr << "simu: the program stopped: it tried to " << what << " the address 0x" << sm_hex(addr) << ", where there is no memory\n";
         cerr << "        (the instruction at pc=0x" << sm_hex(sm_pc) << ")\n";
+        i64 end = 0x40000000 + sm_ram_mb * 1048576;
+        if sm_is_board && addr >= end && addr < end + 0x10000000 {
+            cerr << "        the RAM of the machine ends at 0x" << sm_hex(end) << " (" << sm_ram_mb << " MB from 0x40000000): give it more, or make `ram` in #target smaller\n";
+        }
     }
     if !sm_s86_stay { Sys::exit(139); }
     sm_s86_broke = true;
@@ -2183,7 +2188,6 @@ i64[] sm_breaks;
 String sm_path;
 String[] sm_argv;
 i64 sm_ram_wanted;
-bool sm_is_board;
 bool sm_ready;
 bool sm_want_board;
 
@@ -2235,6 +2239,12 @@ String sm_place(char^ file, i64 fsize) {
     i64 phentsize = (file[54] & 255) | ((file[55] & 255) << 8);
     i64 phnum = (file[56] & 255) | ((file[57] & 255) << 8);
     i64 top = 0;
+    i64 ram_end = 0;                                       // the empty machine: its RAM is made first, and what the program has there is copied into it
+    if sm_is_board {
+        sm_ram_mb = sm_ram_wanted;
+        sm_add_ram(0x40000000, sm_ram_mb * 1048576);
+        ram_end = 0x40000000 + sm_ram_mb * 1048576;
+    }
     for i in 0..phnum {
         i64 ph = phoff + i * phentsize;
         if ph < 0 || ph + 56 > fsize { break; }
@@ -2246,24 +2256,25 @@ String sm_place(char^ file, i64 fsize) {
         if off < 0 || filesz < 0 || off + filesz > fsize || memsz < filesz || memsz > 1073741824 { return "the program file is damaged"; }
         i64 start = vaddr & ~4095;
         i64 end = (vaddr + memsz + 4095) & ~4095;
-        sm_add_region(start, end - start);
+        bool in_ram = sm_is_board && start >= 0x40000000 && end <= ram_end;          // two places for one address would split the memory in two
+        if sm_is_board && !in_ram && start < ram_end && end > 0x40000000 { return "the program does not fit in the RAM of the machine (" + stg(sm_ram_mb) + " MB): set a larger one"; }
+        if !in_ram { sm_add_region(start, end - start); }
         if filesz > 0 { Mem::copy((char^)sm_host_of(vaddr, filesz), file + off, filesz); }
         if end > top { top = end; }
     }
     sm_brk_base = top + 65536;
     sm_brk_now = sm_brk_base;
     sm_brk_end = sm_brk_base + 4194304;
-    sm_add_region(sm_brk_base, 4194304);
+    if !sm_is_board { sm_add_region(sm_brk_base, 4194304); }          // an empty machine has no system calls that grow the data
     sm_next_map = 1073741824;
     i64 stack_top = 2147352576;
     i64 stack_size = 8388608;
-    sm_add_region(stack_top - stack_size, stack_size);
+    if sm_is_board && ram_end > stack_top - stack_size { stack_top = ram_end; }          // a very large RAM reaches there: the first stack is its top
+    else { sm_add_region(stack_top - stack_size, stack_size); }
     if sm_is_board {                                       // the empty machine: the kernel starts at EL1, no arguments
         sm_sysmode = true;
         sm_tlb = (i64^)Mem::alloc(8 * 192);
         sm_tlb_flush();
-        sm_ram_mb = sm_ram_wanted;
-        sm_add_ram(0x40000000, sm_ram_mb * 1048576);
         sm_el = 1;
         sm_sp_el1 = stack_top - 4096;
         sm_sp = sm_sp_el1;

@@ -80,7 +80,7 @@ In exshell: `ex install simu86`. Anywhere on Linux ARM64 (a phone with Termux to
 ```
 curl -fsSL https://raw.githubusercontent.com/J2k-studio/simu86/main/install.sh | sh
 ```
-`wget -qO-` or `jurl -fsSL` work in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.2.1`.
+`wget -qO-` or `jurl -fsSL` work in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.2.2`.
 The program is also on the [releases page](https://github.com/J2k-studio/simu86/releases) with its SHA-256.
 To build a `.jex` source you need the compiler [Jexcmp](https://github.com/J2k-studio/Jexcmp) (`jexcmp`).
 
