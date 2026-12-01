@@ -61,7 +61,9 @@ int ln_draw(String s, int at) {
 
 // the commands of the prompt that begin with `/`: name, what it does ("name+" when it takes a word after it)
 String[] ln_cmds() {
-    String[] c = arr(24);
+    String[] c = arr(32);
+    c.push("/dir+|what is in a folder");
+    c.push("/cd+|go to a folder");
     c.push("/load+|build or read a program");
     c.push("/run|run it (to the end or a stop)");
     c.push("/step+|one instruction (or N)");
@@ -72,6 +74,7 @@ String[] ln_cmds() {
     c.push("/reset|start the program again");
     c.push("/demo|try a small empty machine");
     c.push("/info|what is loaded");
+    c.push("/pwd|where am I");
     c.push("/config|the settings");
     c.push("/set+|NAME VALUE: change one");
     c.push("/defaults|forget the settings");

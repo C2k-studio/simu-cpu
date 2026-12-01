@@ -23,7 +23,7 @@ String read_text_line(bool hidden) {
 }
 #import "s86_line"
 
-String s86_version() { return "0.1.0"; }
+String s86_version() { return "0.1.1"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simu86/config, lines NAME VALUE
 String[] set_name;
@@ -159,6 +159,74 @@ String right_pad(String s, i64 w) { String r = s + ""; while r.len < w { r.push(
 
 void flush_out() { Sys::write(1, null, 0); }
 
+// ---------------------------------------------------------------- folders: dir, cd, pwd (the drives of the shell work too)
+String home_folder() {
+    switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { return h + ""; } } Option::None: { } }
+    return "/";
+}
+
+// a path the way a person types it: f:/ :/ ~/ are home, 0:/ u:/ the storage of the phone, r:/ the root
+String real_path(String p) {
+    if p == "~" { return home_folder(); }
+    if p.starts_with("~/") { return home_folder() + p.slice(1, p.len); }
+    if p.starts_with(":/") { return home_folder() + p.slice(1, p.len); }
+    if p.starts_with("f:/") { return home_folder() + p.slice(2, p.len); }
+    if p.starts_with("0:/") || p.starts_with("u:/") { return "/sdcard" + p.slice(2, p.len); }
+    if p.starts_with("r:/") { return p.slice(2, p.len) + ""; }
+    return p + "";
+}
+
+String current_folder() {
+    switch Dir::current() { Result::Ok(d): { return d + ""; } Result::Err(e): { } }
+    return ".";
+}
+
+// folders first (with /), then the files with their sizes; a source that can be loaded is marked with *
+void show_dir(String where) {
+    String path = real_path(where + "");
+    Result<String[], Error> r = Dir::list(path + "");
+    if r.is_err() {
+        bool is_file = Fs::exists(path + "");
+        if is_file { jout << path << "  (a file: /load " << where << ")\n"; return; }
+        jout << "there is no folder " << where << "\n";
+        return;
+    }
+    String[] names = r.take();
+    jout << path << "\n";
+    i64 shown = 0;
+    i64 hidden = 0;
+    for i in 0..names.len {
+        String n = names[i] + "";
+        if n.starts_with(".") { hidden += 1; continue; }
+        if Dir::exists(path + "/" + n) { jout << "  " << n << "/\n"; shown += 1; }
+    }
+    for i in 0..names.len {
+        String n = names[i] + "";
+        if n.starts_with(".") { continue; }
+        bool folder = Dir::exists(path + "/" + n);
+        if folder { continue; }
+        i64 size = 0;
+        Result<i64, Error> sz = Fs::size(path + "/" + n);
+        if sz.is_ok() { size = sz.take(); }
+        String mark = " ";
+        if n.ends_with(".jex") { mark = "*"; }
+        String sizes = stg(size);
+        if size >= 1048576 { sizes = stg(size / 1048576) + "M"; } else if size >= 10240 { sizes = stg(size / 1024) + "K"; }
+        jout << mark << " " << right_pad(n + "", 26) << " " << left_pad(sizes, 6) << "\n";
+        shown += 1;
+    }
+    if shown == 0 { jout << "  (empty)\n"; }
+    if hidden > 0 { jout << dim("  " + stg(hidden) + " hidden names") << "\n"; }
+}
+
+void change_folder(String where) {
+    String path = real_path(where + "");
+    bool there = Dir::exists(path + "");
+    if !there { jout << "there is no folder " << where << "\n"; return; }
+    if Sys::call(49, (i64)path.c(), 0, 0, 0, 0, 0) < 0 { jout << "cannot go to " << where << "\n"; return; }
+    jout << current_folder() << "\n";
+}
+
 // ---------------------------------------------------------------- the machine that is loaded
 String m_source;                 // what the person loaded
 String m_elf;                    // the program that runs (built from the source when it is a .jex)
@@ -177,7 +245,8 @@ void forget_built() {
 }
 
 // load a source or a program: build it when it is a source
-bool open_program(String path) {
+bool open_program(String name) {
+    String path = real_path(name + "");
     bool there = Fs::exists(path + "");
     if !there { jerr << "simu86: " << path << " is not there\n"; return false; }
     forget_built();
@@ -243,7 +312,6 @@ bool go_run() {
     if Simu::ended() { jout << "the program has ended; /reset starts it again\n"; return true; }
     bool ok = false;
     i64 limit = number_of(cfg("limit"), @ok);
-    i64 start = Simu::count();
     i64 t0 = Time::now_ms();
     flush_out();
     i64 why = Simu::run(limit);
@@ -336,6 +404,9 @@ bool open_demo() {
 void help() {
     jout << "simu86 " << s86_version() << ": run a program and look\n";
     jout << "inside the machine (ARM64)\n\n";
+    jout << "  /dir [DIR]    what is in a folder\n";
+    jout << "  /cd DIR       go to a folder\n";
+    jout << "  /pwd          where am I\n";
     jout << "  /load FILE    a .jex or a program\n";
     jout << "  /run          run it\n";
     jout << "  /step [N]     one instruction\n";
@@ -378,6 +449,9 @@ bool command(String line) {
         for i in 1..w.len { m_args.push(w[i] + ""); }
         if open_program(w[1] + "") { say_loaded(); }
     }
+    else if c == "dir" || c == "ls" { String where = "."; if w.len > 1 { where = w[1] + ""; } show_dir(where + ""); }
+    else if c == "cd" { String where = "~"; if w.len > 1 { where = w[1] + ""; } change_folder(where + ""); }
+    else if c == "pwd" { jout << current_folder() << "\n"; }
     else if c == "demo" { if open_demo() { say_loaded(); jout << "now try  /step 3  or  /run\n"; } }
     else if c == "run" { if need() { go_run(); } }
     else if c == "reset" { if need() { m_loaded = told(Simu::reload()); if m_loaded { say_loaded(); } } }

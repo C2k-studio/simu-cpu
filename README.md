@@ -32,6 +32,7 @@ simu86> /run
 
 | command | what it does |
 |---|---|
+| `/dir [FOLDER]`, `/cd FOLDER`, `/pwd` | look for files (folders end with `/`, `*` marks a `.jex`); `~/` `:/` `f:/` are home, `0:/` the phone storage |
 | `/load FILE [ARGS]` | a `.jex` source (built with `jexcmp`) or a static ARM64 program |
 | `/run` | run to the end, to a break point or to the limit |
 | `/step [N]` | one instruction (or N): address, instruction word, its kind, the registers that changed |
