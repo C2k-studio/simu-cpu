@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.2.3
+* **Added:** `--help` ends with examples.
 ## 0.2.2
 * **Fixed:** a kernel built for the RAM of the machine (`#target virt`) lost its own code after its first write far up in the RAM (a heap): "the instruction 0x0000000000000000 is not simulated".
 * **Added:** a write just past the RAM says where the RAM ends.
