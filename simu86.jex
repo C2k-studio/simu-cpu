@@ -444,7 +444,12 @@ void help() {
     jout << "As commands:\n";
     jout << "  simu86 FILE [ARGS]\n";
     jout << "  simu86 stats FILE\n";
-    jout << "  simu86 demo | config\n";
+    jout << "  simu86 demo | config\n\n";
+    jout << "Examples:\n";
+    jout << "  simu86 demo\n";
+    jout << "  simu86 prog.jex\n";
+    jout << "  simu86 stats prog.jex\n";
+    jout << "  /load prog.jex, /break A,\n  /run, /regs, /step 5\n";
 }
 
 bool need() {

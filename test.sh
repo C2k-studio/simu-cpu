@@ -15,6 +15,7 @@ run() { "$S" "$@" > o 2>&1; }
 P() { printf "$1" | "$S" > o 2>&1 || true; }
 "$S" set compiler "$JCMP" > o || bad "set compiler"
 [ "$("$S" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "version differs from VERSION"
+"$S" help | grep -q "^Examples" && "$S" help | grep -q "simu86 demo" || bad "help has examples"
 [ "$("$S" help | awk 'length($0) > 40' | wc -l | tr -d ' ')" = 0 ] || bad "a line of help is too long for a phone"
 run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
 run "$E/uart.jex" || bad "uart"; grep -q "bytes to the hardware" o || bad "uart: output"
