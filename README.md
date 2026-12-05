@@ -7,10 +7,15 @@ the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio
 | CPU | now | next |
 |---|---|---|
 | ARM64 | Linux programs (static) and the bare `virt` board: integer, scalar floating point, exceptions, timer, MMU, serial port, disk, screen | more of the vector instructions, a faster engine |
-| x86-64 | not yet in simu86 | after ARM64 |
+| x86-64 | Linux programs (static): integer, SSE and SSE2 (floating point and vectors), the usual system calls: `simu86 run`, `stats`, `trace`, `info` (the core came from the tool jx86) | a bare machine for an operating system, AVX, threads |
 
 ## Try it
 ```
+simu86 run prog-x86      # a static x86-64 Linux program (the file tells the CPU): run it
+simu86 stats prog-x86    # run it and say what kinds of instructions it did, and how fast
+simu86 trace prog-x86 20 # the address and the bytes of the first 20 instructions
+simu86 info FILE         # what a program file is, and whether simu86 can run it
+simu86 cpus              # what each CPU can do
 simu86 demo                     # a small machine is built, run and explained
 simu86 examples/hello.jex       # build and run a program for the empty machine
 simu86 stats my.jex             # run it and say what kinds of instructions it did
@@ -55,7 +60,7 @@ Kept in `~/.config/simu86/config` (a text file).
 
 | name | values (the first is the usual one) | meaning |
 |---|---|---|
-| `cpu` | auto, arm64 | the CPU (x86-64 comes later) |
+| `cpu` | auto, arm64, x86-64 | the CPU (auto: the file tells) |
 | `ram` | 64 | MB of the empty machine, 1..1024 |
 | `limit` | 0 | stop after so many instructions (0: no limit) |
 | `regs` | changed, all | what `/step` shows |

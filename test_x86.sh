@@ -1,0 +1,37 @@
+#!/bin/sh
+# simu86 test: the x86-64 core. Every test program (freestanding C, built for x86_64 with clang at five optimisation levels) must give the
+# same output and the same exit code in simu86 as in qemu-x86_64; then the commands (cpus, info, run, stats, trace, the limit).
+# Needs clang with lld and qemu-x86_64 (pkg install qemu-user-x86-64); without them the test says so and passes nothing it cannot check.
+set -eu
+cd "$(dirname "$0")"; sh build.sh >/dev/null
+S="$PWD/_out/simu86"
+cc() { if clang --version >/dev/null 2>&1; then clang "$@"; else LD_LIBRARY_PATH="${PREFIX:-/data/data/com.termux/files/usr}/lib" clang "$@"; fi; }
+if ! cc --version >/dev/null 2>&1 || ! command -v qemu-x86_64 >/dev/null 2>&1; then echo "simu86 x86-64 test: skipped (needs clang and qemu-x86_64)"; exit 0; fi
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+ok=0; bad=0
+for src in tests/t*.c tests/f*.c; do
+    name=$(basename "$src" .c)
+    case $name in t5*|t6*|t7*) nosse="";; *) nosse="-mno-sse -mno-mmx";; esac
+    for opt in -O0 -O1 -O2 -O3 -Os; do
+        cc --target=x86_64-linux-gnu -ffreestanding -fno-builtin -fno-stack-protector -fno-pic $nosse -mno-avx -nostdlib -static -fuse-ld=lld $opt -Itests "$src" -o "$T/p" 2>"$T/cc.err" || { echo "FAIL  $name $opt: clang: $(head -1 "$T/cc.err")"; bad=$((bad+1)); continue; }
+        e=0; qemu-x86_64 "$T/p" > "$T/q.out" 2>/dev/null || e=$?
+        g=0; timeout 120 "$S" run "$T/p" > "$T/j.out" 2> "$T/j.err" || g=$?
+        if [ "$e" = "$g" ] && cmp -s "$T/q.out" "$T/j.out"; then ok=$((ok+1)); echo "PASS  $name $opt ($(wc -l < "$T/q.out") lines, exit $e)"
+        else bad=$((bad+1)); echo "FAIL  $name $opt: qemu exit $e, simu86 exit $g"; diff "$T/q.out" "$T/j.out" | head -3; head -2 "$T/j.err"; fi
+    done
+done
+# the commands
+cc --target=x86_64-linux-gnu -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -mno-sse -mno-mmx -mno-avx -nostdlib -static -fuse-ld=lld -O1 -Itests tests/t2_calls.c -o "$T/cli" 2>/dev/null || { echo "FAIL  cannot build the program of the commands"; exit 1; }
+fail() { echo "simu86 x86-64 test: $1"; exit 1; }
+"$S" cpus | grep -q "^x86-64" && "$S" cpus | grep -q "^arm64" || fail "cpus names both CPUs"
+"$S" info "$T/cli" | grep -q "cpu       x86-64" && "$S" info "$T/cli" | grep -q "can run   yes" || fail "info of an x86-64 program"
+[ "$("$S" run "$T/cli" | head -1)" = "$("$S" "$T/cli" | head -1)" ] || fail "run is the same as the plain form"
+"$S" stats "$T/cli" 2>&1 >/dev/null | grep -q "instructions in" || fail "stats says the speed"
+"$S" stats "$T/cli" 2>&1 >/dev/null | grep -q "what the program did" || fail "stats says the kinds in words"
+[ "$("$S" trace "$T/cli" 3 2>&1 | wc -l | tr -d ' ')" = 3 ] || fail "trace N prints N lines"
+rc=0; "$S" run --limit 100 "$T/cli" >/dev/null 2>"$T/lim.err" || rc=$?; [ "$rc" = 124 ] && grep -q "limit of 100" "$T/lim.err" || fail "the limit stops a program with 124 ($rc)"
+rc=0; "$S" run --limit 0 "$T/cli" >/dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] || fail "--limit 0 is refused ($rc)"
+rc=0; "$S" info tests/rt.h >/dev/null || rc=$?; [ "$rc" = 1 ] || fail "info of a file that is not a program is 1"
+[ -x /system/bin/sh ] && { "$S" info /system/bin/sh | grep -q "can run   no" || fail "a dynamic program: can run no"; }
+echo "passed $ok, failed $bad"; [ $bad = 0 ]
+echo "simu86 x86-64 tests: ok"

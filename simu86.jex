@@ -6,6 +6,7 @@
 // PROG is a .jex source (built with jexcmp) or an ARM64 static program: a Linux program, or a bare one (#target virt) that runs on the empty machine.
 #import <stdlib>
 #import "simu"                  // the engine: https://github.com/C2k-studio/simu  (build.sh finds it)
+#import "x86"                   // the x86-64 core of the engine (it came from the tool jx86)
 
 bool g_eof;
 
@@ -23,7 +24,7 @@ String read_text_line(bool hidden) {
 }
 #import "s86_line"
 
-String s86_version() { return "0.2.3"; }
+String s86_version() { return "0.3.0"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simu86/config, lines NAME VALUE
 String[] set_name;
@@ -43,7 +44,7 @@ String cfg_dir() {
 
 void cfg_defaults() {
     set_name = arr(12); set_val = arr(12); set_help = arr(12);
-    cfg_one("cpu", "auto", "auto | arm64 (x86-64 comes next)");
+    cfg_one("cpu", "auto", "auto | arm64 | x86-64 (auto: the file tells)");
     cfg_one("ram", "64", "MB of the empty machine, 1..1024");
     cfg_one("limit", "0", "stop after N instructions, 0 none");
     cfg_one("regs", "changed", "/step shows: changed | all");
@@ -86,7 +87,7 @@ i64 number_of(String s, bool^ ok) {
 String cfg_wrong(String name, String v) {
     bool ok = false;
     i64 n = number_of(v + "", @ok);
-    if name == "cpu" { if v == "auto" || v == "arm64" { return ""; } if v == "x86-64" { return "x86-64 comes after ARM64; today the tool jx86 runs x86-64 programs"; } return "cpu is auto or arm64"; }
+    if name == "cpu" { if v == "auto" || v == "arm64" || v == "x86-64" { return ""; } return "cpu is auto, arm64 or x86-64"; }
     if name == "ram" { if ok && n >= 1 && n <= 1024 { return ""; } return "ram is a number of MB from 1 to 1024"; }
     if name == "limit" { if ok { return ""; } return "limit is a number (0: no limit)"; }
     if name == "regs" { if v == "changed" || v == "all" { return ""; } return "regs is changed or all"; }
@@ -257,6 +258,109 @@ bool is_bare_source(String path) {
     return false;
 }
 
+
+// ---------------------------------------------------------------- an x86-64 program: run, stats, trace, info
+// simu86 [run|stats|trace] PROG [ARGS]   options before PROG: --limit N  --time  --no-env  --count  (trace: the number of instructions comes after PROG)
+i64 x86_cli(String cmd, String[] a, i64 at) {
+    bool show_time = false;
+    bool counting = false;
+    bool tracing = cmd == "trace";
+    bool with_env = true;
+    i64 limit = 0;
+    while at < a.len && a[at].starts_with("-") && a[at].len > 1 {
+        String opt = a[at] + "";
+        if opt == "--count" { counting = true; }
+        else if opt == "--time" { show_time = true; }
+        else if opt == "--no-env" { with_env = false; }
+        else if opt == "--limit" && at + 1 < a.len { at += 1; limit = a[at].to_int(); if limit < 1 { jerr << "simu86: --limit N needs a number from 1\n"; return 2; } }
+        else { jerr << "simu86: unknown option " << opt << " (simu86 help)\n"; return 2; }
+        at += 1;
+    }
+    if at >= a.len { jerr << "simu86: which program? (simu86 help)\n"; return 2; }
+    String prog = a[at] + "";
+    String[] pargs = a;
+    i64 pat = at;
+    if tracing {                                              // simu86 trace PROG [N]: the first N (50) instructions
+        i64 n = 50;
+        if at + 1 < a.len { i64 v = (a[at + 1] + "").to_int(); if v > 0 { n = v; } }
+        if limit == 0 { limit = n; }
+        pargs = arr(2); pargs.push(prog); pat = 0;
+    }
+    if cmd == "stats" { show_time = true; counting = true; }
+    if x86_open(prog, pargs, pat, with_env, limit, counting, tracing) == 0 { return 1; }
+    i64 t0 = Time::now_ms();
+    i64 why = x86_go();
+    i64 code = x86_code();
+    if why == 2 && !tracing { jerr << "simu86: the limit of " << limit << " instructions is reached\n"; code = 124; }
+    if show_time {
+        i64 ms = Time::now_ms() - t0;
+        i64 mips = 0; if ms > 0 { mips = x86_count() / ms / 1000; }
+        jerr << "simu86: " << x86_count() << " instructions in " << ms << " ms (about " << mips << " million a second)\n";
+    }
+    if cmd == "stats" { x86_report_kinds(); return (int)code; }
+    if counting { x86_report_ops(); }
+    return (int)code;
+}
+
+// simu86 info PROG: what the file is and which of the CPUs can run it
+i64 elf_info(String path) {
+    if !Fs::exists(path) { jerr << "simu86: " << path << " is not there\n"; return 2; }
+    Result<String, Error> rr = Fs::read_bytes(path);
+    if rr.is_err() { jerr << "simu86: cannot read " << path << "\n"; return 2; }
+    String f = rr.unwrap();
+    jout << path << "\n  size      " << f.len << " bytes\n";
+    if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { jout << "  kind      not an ELF program\n  can run   no\n"; return 1; }
+    bool is64 = (f[4] & 255) == 2;
+    i64 machine = ((f[19] & 255) << 8) | (f[18] & 255);
+    i64 etype = ((f[17] & 255) << 8) | (f[16] & 255);
+    String cpu = "machine " + stg(machine);
+    if machine == 0x3e { cpu = "x86-64"; } else if machine == 0xb7 { cpu = "arm64 (AArch64)"; } else if machine == 3 { cpu = "i386"; } else if machine == 40 { cpu = "arm32"; }
+    String tn = "type " + stg(etype);
+    if etype == 2 { tn = "executable (static)"; } else if etype == 3 { tn = "shared object or position independent (dynamic)"; } else if etype == 1 { tn = "object file (not a program)"; }
+    jout << "  cpu       " << cpu << "\n  bits      ";
+    if is64 { jout << "64\n"; } else { jout << "32\n"; }
+    jout << "  type      " << tn << "\n";
+    i64 entry = 0;
+    for i in 0..8 { entry = entry | ((f[24 + i] & 255) << (8 * i)); }
+    jout << "  entry     0x" << tohex(entry) << "\n";
+    i64 phoff = 0;
+    for i in 0..8 { phoff = phoff | ((f[32 + i] & 255) << (8 * i)); }
+    i64 phnum = ((f[57] & 255) << 8) | (f[56] & 255);
+    i64 phent = ((f[55] & 255) << 8) | (f[54] & 255);
+    i64 loads = 0;
+    bool interp = false;
+    i64 top = 0;
+    if is64 {
+        for p in 0..phnum {
+            i64 o = phoff + p * phent;
+            if o + 56 > f.len { break; }
+            i64 ptype = (f[o] & 255) | ((f[o + 1] & 255) << 8) | ((f[o + 2] & 255) << 16) | ((f[o + 3] & 255) << 24);
+            if ptype == 3 { interp = true; }
+            if ptype == 1 {
+                loads += 1;
+                i64 vaddr = 0; i64 memsz = 0;
+                for i in 0..8 { vaddr = vaddr | ((f[o + 16 + i] & 255) << (8 * i)); memsz = memsz | ((f[o + 40 + i] & 255) << (8 * i)); }
+                if vaddr + memsz > top { top = vaddr + memsz; }
+            }
+        }
+        jout << "  segments  " << loads << " to load, up to 0x" << tohex(top) << "\n";
+    }
+    bool ok = is64 && etype == 2 && (machine == 0x3e || machine == 0xb7) && !interp;
+    if ok { jout << "  can run   yes: simu86 run " << path << "\n"; return 0; }
+    jout << "  can run   no: ";
+    if !is64 { jout << "32 bit programs are not supported\n"; }
+    else if machine != 0x3e && machine != 0xb7 { jout << "the CPU is not x86-64 or arm64\n"; }
+    else if interp || etype != 2 { jout << "it is dynamic (it needs a loader and libraries): build it static (clang -static -no-pie)\n"; }
+    return 1;
+}
+
+void cpus_text() {
+    jout << "arm64     Linux programs (static), and the bare virt board: integer, floating point, NEON (part), exceptions, timer, MMU, serial port, disk, screen\n";
+    jout << "x86-64    Linux programs (static): integer, SSE and SSE2 (floating point and vectors); no AVX, x87, threads; no bare machine yet\n";
+    jout << "planned   a bare x86-64 machine (for an operating system), i386, arm32, riscv64\n";
+    jout << "The CPU is read from the program file; there is nothing to choose.\n";
+}
+
 bool m_boot;                     // the person asked for the empty machine
 
 // load a source or a program: build it when it is a source
@@ -297,7 +401,7 @@ bool open_program(String name) {
 bool told(String why) {
     if why.len == 0 { return true; }
     jerr << "simu86: " << why << "\n";
-    if why.contains("x86-64") { jerr << "        today the tool jx86 runs x86-64 programs: jx86 run FILE\n"; }
+    if why.contains("x86-64") { jerr << "        an x86-64 program runs from the command line: simu86 run FILE   (also stats, trace, info)\n"; }
     return false;
 }
 
@@ -551,10 +655,33 @@ i64 main() {
     if c == "version" || c == "--version" || c == "-V" { jout << "simu86 " << s86_version() << "\n"; return 0; }
     if c == "config" { cfg_show(); return 0; }
     if c == "set" { if a.len < 4 { jerr << "simu86 set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
+    if c == "cpus" { cpus_text(); return 0; }
+    if c == "info" { if a.len < 3 { jerr << "simu86: info needs a program (simu86 help)\n"; return 2; } return elf_info(real_path(a[2] + "")); }
     i64 at = 1;
     bool stats = false;
     bool demo = false;
+    if c == "trace" {                                              // the first instructions of an x86-64 program
+        if a.len < 3 { jerr << "simu86: trace needs a program (simu86 help)\n"; return 2; }
+        return x86_cli("trace", a, 2);
+    }
     if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; m_boot = c == "boot"; at = 2; }
+    if c != "boot" && c != "demo" {                                // an x86-64 program (the file tells): the x86-64 core runs it
+        i64 pi = at;
+        while pi < a.len {
+            String w = a[pi] + "";
+            if !w.starts_with("-") || w.len < 2 { break; }
+            if w == "--limit" { pi += 1; }
+            pi += 1;
+        }
+        if pi < a.len {
+            String cand = real_path(a[pi] + "");
+            if x86_machine_of(cand) == 0x3e {
+                String how = "run";
+                if c == "stats" { how = "stats"; }
+                return x86_cli(how, a, at);
+            }
+        }
+    }
     if c == "demo" { demo = true; }
     bool opened = false;
     if demo { opened = open_demo(); }

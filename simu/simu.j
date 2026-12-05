@@ -283,7 +283,7 @@ void sm_gfx_present(char^ src, i64 w, i64 h, bool slow) {
     }
     if !sm_gfx_opened {
         sm_gfx_fd = Sys::call(56, 0 - 100, (i64)sm_gfx_path, 66, 420, 0, 0);                 // openat(O_RDWR | O_CREAT)
-        String open = "\x1b]7777;gfx;open;" + str(w) + ";" + str(h) + ";";
+        String open = "\x1b]7777;gfx;open;" + stg(w) + ";" + stg(h) + ";";
         open.append(sm_gfx_path);
         open.append(";fill");
         open.append("\x07");
@@ -323,7 +323,7 @@ void sm_fb_flush() {
     if h == 0 { return; }
     char^ out = (char^)Mem::alloc(n * 3 + 32);
     char^ hd = (char^)Mem::alloc(64);
-    String head = "P6\n" + str(sm_fb_w) + " " + str(sm_fb_h) + "\n255\n";
+    String head = "P6\n" + stg(sm_fb_w) + " " + stg(sm_fb_h) + "\n255\n";
     i64 hl = head.len;
     char^ src = (char^)h;
     for i in 0..n {
