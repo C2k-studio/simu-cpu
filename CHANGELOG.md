@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **Tests:** `tests/t8_mixed.c` (copies, 128-bit multiply and divide, shifts, conditional moves, atomics) runs the same as in qemu at the five optimisation levels (45 runs in all).
+
 ## 0.3.0
 * **Added:** the x86-64 core of the old tool `jx86` is in the engine now (`simu/x86.j`): `simu86 run | stats | trace PROG` run a static x86-64 Linux program (the file tells the CPU), `simu86 info FILE`, `simu86 cpus`. The integer instructions, the string instructions, SSE and SSE2 and the Linux system calls are the same as in jx86 0.7; the tests are the same too: 8 programs of C at 5 levels of optimisation give the same output and exit code as qemu-x86_64 (40 runs, `test_x86.sh`).
 * **Added:** `trace` of an x86-64 program prints the address and the first bytes of each instruction (jx86 did not).
