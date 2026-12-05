@@ -5,7 +5,7 @@
 // The machine itself is the engine simu (a separate project); this file is the command line around it.
 // PROG is a .jex source (built with jexcmp) or an ARM64 static program: a Linux program, or a bare one (#target virt) that runs on the empty machine.
 #import <stdlib>
-#import "simu"                  // the engine: https://github.com/J2k-studio/simu  (build.sh finds it)
+#import "simu"                  // the engine: https://github.com/C2k-studio/simu  (build.sh finds it)
 
 bool g_eof;
 

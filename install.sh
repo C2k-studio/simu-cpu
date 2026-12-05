@@ -1,10 +1,10 @@
 #!/bin/sh
-# install.sh -- download simu86 from the releases of github.com/J2k-studio/simu86, check its SHA-256 and put it in a folder.
-#   curl -fsSL https://raw.githubusercontent.com/J2k-studio/simu86/main/install.sh | sh
+# install.sh -- download simu86 from the releases of github.com/C2k-studio/simu86, check its SHA-256 and put it in a folder.
+#   curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu86/main/install.sh | sh
 # Options (after `sh -s --`): --dir FOLDER (default: $PREFIX/bin on Termux and exshell, else ~/.local/bin), --version X.Y.Z (default: the latest)
 # SIMU86_BASE=URL downloads from another place (a mirror, or file:///folder).
 set -eu
-REPO="J2k-studio/simu86"
+REPO="C2k-studio/simu86"
 DIR=""
 VERSION=""
 while [ $# -gt 0 ]; do

@@ -2,7 +2,7 @@
 
 **Run a program on a simulated CPU and look inside.** simu86 is a command line tool and its engine [**simu**](simu/README.md): step one instruction, read the registers
 and the memory, stop at an address, see in words what a program did, and boot a program on an **empty machine** with no operating system, which is
-the start of writing your own OS. Written in [Jex](https://github.com/J2k-studio/Jexcmp). It runs on an ARM64 Linux system (a phone with Termux or exshell works).
+the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio/Jexcmp). It runs on an ARM64 Linux system (a phone with Termux or exshell works).
 
 | CPU | now | next |
 |---|---|---|
@@ -67,7 +67,7 @@ Kept in `~/.config/simu86/config` (a text file).
 ## The empty machine
 A program with a `#target virt` block has no operating system under it: it starts at `entry`, its memory is the `ram` you name, the byte register
 `console` is the serial port and writing to `exit` stops the machine. See `examples/` and the guide
-[BARE.md of Jex](https://github.com/J2k-studio/Jexcmp/blob/main/docs/BARE.md) (vectors, interrupts, the timer, the MMU).
+[BARE.md of Jex](https://github.com/C2k-studio/Jexcmp/blob/main/docs/BARE.md) (vectors, interrupts, the timer, the MMU).
 
 ## Build and test
 ```
@@ -78,11 +78,11 @@ sh test.sh
 ## Install
 In exshell: `ex install simu86`. Anywhere on Linux ARM64 (a phone with Termux too), from the releases of this repository:
 ```
-curl -fsSL https://raw.githubusercontent.com/J2k-studio/simu86/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu86/main/install.sh | sh
 ```
 `wget -qO-` or `jurl -fsSL` work in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.2.2`.
-The program is also on the [releases page](https://github.com/J2k-studio/simu86/releases) with its SHA-256.
-To build a `.jex` source you need the compiler [Jexcmp](https://github.com/J2k-studio/Jexcmp) (`jexcmp`).
+The program is also on the [releases page](https://github.com/C2k-studio/simu86/releases) with its SHA-256.
+To build a `.jex` source you need the compiler [Jexcmp](https://github.com/C2k-studio/Jexcmp) (`jexcmp`).
 
 ## A short lesson
 1. `simu86 demo` and read the program and the report.
