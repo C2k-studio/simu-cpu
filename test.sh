@@ -17,6 +17,7 @@ P() { printf "$1" | "$S" > o 2>&1 || true; }
 [ "$("$S" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "version differs from VERSION"
 "$S" help | grep -q "^Examples" && "$S" help | grep -q "simu86 demo" || bad "help has examples"
 [ "$("$S" help | awk 'length($0) > 40' | wc -l | tr -d ' ')" = 0 ] || bad "a line of help is too long for a phone"
+"$S" map > o 2>&1; grep -q "0x09000000    serial port" o && grep -q "0x40000000    RAM" o && grep -q "0x0A000000    disk" o || bad "the memory map (simu86 map)"
 run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
 run "$E/uart.jex" || bad "uart"; grep -q "bytes to the hardware" o || bad "uart: output"
 run demo || bad "demo"; grep -q "= 55" o && grep -q "branch (if)" o || bad "demo: output and report"

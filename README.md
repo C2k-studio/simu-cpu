@@ -17,6 +17,7 @@ simu86 run prog-x86      # a static x86-64 Linux program (the file tells the CPU
 simu86 stats prog-x86    # run it and say what kinds of instructions it did, and how fast
 simu86 trace prog-x86 20 # the address and the bytes of the first 20 instructions
 simu86 info FILE         # what a program file is, and whether simu86 can run it
+simu86 map               # the memory map of the empty machine: RAM, the devices and their registers
 simu86 cpus              # what each CPU can do
 simu86 demo                     # a small machine is built, run and explained
 simu86 examples/hello.jex       # build and run a program for the empty machine

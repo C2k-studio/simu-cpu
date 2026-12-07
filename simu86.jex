@@ -452,6 +452,25 @@ bool go_run() {
     return true;
 }
 
+// the memory map of the empty machine: where the RAM and the devices are (the numbers are the ones of the engine, simu/simu.j)
+void show_map() {
+    i64 mb = 64;
+    String cr = cfg("ram");
+    if cr.len > 0 { i64 v = cr.to_int(); if v > 0 { mb = v; } }
+    jout << "the memory map of the empty machine (ARM64; the program starts at EL1):\n";
+    jout << "  address       what\n";
+    jout << "  0x09000000    serial port: 0x00 data (write a byte to print, read one to receive), 0x18 flags (bit 4 nothing to read, bit 7 sent)\n";
+    jout << "  0x09100000    exit device: write the exit code here and the machine stops\n";
+    jout << "  0x0A000000    disk: 0x00 command (1 read, 2 write), 0x08 sector, 0x10 memory address, 0x18 count, 0x20 status, 0x28 size in sectors\n";
+    jout << "  0x0B000000    screen: 0x00 picture address, 0x08 width, 0x10 height, 0x18 show (flush), 0x20 keyboard, 0x28 minimize\n";
+    jout << "  0x0C000000    touch and time: 0x00 touch number, 0x08 x, 0x10 y, 0x18 state, 0x20 id, 0x28 ask, 0x30 home key, 0x38 RAM in MB, 0x40 sleep (ms)\n";
+    jout << "  0x0D000000    host services (none in this engine)\n";
+    jout << "  0x0E000000    accelerator (register 0 reads 1)\n";
+    jout << "  0x40000000    RAM, " << mb << " MB (change it with /set ram N); the program is loaded here\n";
+    jout << "the timer is not here: it is the system registers (cntv_ctl_el0, cntv_cval_el0, cntvct_el0). The numbers 0x09000000 and 0x40000000 are those of\n";
+    jout << "the board `virt` of qemu; the others are this machine's own. An unlisted address is an error: the machine says where it was.\n";
+}
+
 void show_regs() {
     String line = "";
     for i in 0..31 {
@@ -541,6 +560,7 @@ void help() {
     jout << "  /step [N]     one instruction\n";
     jout << "  /regs         the registers\n";
     jout << "  /mem A [N]    memory at A\n";
+    jout << "  /map          the memory map\n";
     jout << "  /break A      stop there\n";
     jout << "  /break off    no break points\n";
     jout << "  /stats        run and report\n";
@@ -598,6 +618,7 @@ bool command(String line) {
             do_steps(n);
         }
     }
+    else if c == "map" { show_map(); }
     else if c == "regs" { if need() { show_regs(); } }
     else if c == "mem" {
         if need() {
@@ -662,6 +683,7 @@ i64 main() {
     if c == "config" { cfg_show(); return 0; }
     if c == "set" { if a.len < 4 { jerr << "simu86 set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
     if c == "cpus" { cpus_text(); return 0; }
+    if c == "map" { show_map(); return 0; }
     if c == "info" { if a.len < 3 { jerr << "simu86: info needs a program (simu86 help)\n"; return 2; } return elf_info(real_path(a[2] + "")); }
     i64 at = 1;
     bool stats = false;
