@@ -84,6 +84,15 @@ echo "0000000000000000000000000000000000000000000000000000000000000000  simu86" 
 SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin2" > o 2>&1 && bad "a wrong checksum must be refused"; [ ! -e "$T/bin2/simu86" ] || bad "nothing may be installed"
 # the line editor on a real screen: moving the cursor must not take letters away
 command -v python3 >/dev/null 2>&1 && { python3 "$OLDPWD/linetest.py" "$S" "simu86>" || bad "the line editor"; }
+# a Windows program (a PE file with an import table of kernel32): the Windows layer answers the calls
+if command -v python3 >/dev/null 2>&1; then
+    python3 "$OLDPWD/tests/make_pe.py" "$T/w.exe" 'hello from a windows program\n' 42 || bad "make_pe"
+    "$S" run "$T/w.exe" > o 2>&1 && bad "the exit code of ExitProcess(42) must reach the shell"
+    grep -qx "hello from a windows program" o || bad "a windows program: output"
+    "$S" run "$T/w.exe" > /dev/null 2>&1 || [ $? -eq 42 ] || bad "a windows program: exit code"
+    python3 "$OLDPWD/tests/make_pe.py" "$T/w0.exe" 'ok\n' 0 && "$S" run "$T/w0.exe" > o 2>&1 && grep -qx "ok" o || bad "a windows program that ends with 0"
+    "$S" info "$T/w.exe" > o 2>&1; grep -q "x86-64" o || bad "info of a windows program"
+fi
 cd "$OLDPWD" 2>/dev/null || true
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
 echo "simu86 tests: ok"

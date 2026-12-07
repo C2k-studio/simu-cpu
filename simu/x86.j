@@ -27,6 +27,7 @@ i64 x86_trace;
 bool x86_pass_env;                   // the variables of this machine go to the program (--no-env: none)
 i64 x86_xl[16];                      // the registers xmm0..xmm15: the low and the high 64 bits
 i64 x86_xh[16];
+#import "win"                      // the Windows layer: a PE file, and the kernel32 functions it calls (a part of its own)
 
 void x86_fault(String msg) {
     jerr << "simu86: " << msg << " at rip=0x" << tohex(x86_rip) << "\n";
@@ -1404,7 +1405,15 @@ i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bo
     x86_gm = (char^)Sys::mmap(x86_gsize);
     if x86_gm == null { x86_gsize = 1 << 28; x86_gm = (char^)Sys::mmap(x86_gsize); }
     if x86_gm == null { jerr << "simu86: cannot get memory for the program (close apps: the phone is full)\n"; return 0; }
-    if x86_load_elf(path, args, first) == 0 { return 0; }
+    Result<String, Error> pr = Fs::read_bytes(path);
+    bool is_pe = false;
+    String pdata = "";
+    if pr.is_ok() { pdata = pr.unwrap(); is_pe = win_is_pe64(pdata); }
+    if is_pe {
+        if win_load(path, pdata) == 0 { return 0; }
+    } else {
+        if x86_load_elf(path, args, first) == 0 { return 0; }
+    }
     x86_running = 1;
     x86_exit_code = 0;
     return 1;
@@ -1427,7 +1436,7 @@ i64 x86_go() {
     i64 why = 0;
     while x86_running == 1 {
         if x86_trace == 1 { x86_trace_line(); }
-        x86_step();
+        if win_on == 1 && x86_rip >= win_hook() && x86_rip < win_hook() + 4096 { win_call(); } else { x86_step(); }
         x86_icount += 1;
         if x86_ilimit > 0 && x86_icount >= x86_ilimit { x86_running = 0; why = 2; }
     }
@@ -1475,6 +1484,8 @@ i64 x86_machine_of(String path) {
     Result<String, Error> rr = Fs::read_bytes(path);
     if rr.is_err() { return 0; }
     String f = rr.unwrap();
+    if win_is_pe64(f) { return 0x3e; }                          // a Windows program of x86-64 runs on this core too
     if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { return 0; }
     return ((f[19] & 255) << 8) | (f[18] & 255);
 }
+

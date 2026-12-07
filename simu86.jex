@@ -309,6 +309,12 @@ i64 elf_info(String path) {
     if rr.is_err() { jerr << "simu86: cannot read " << path << "\n"; return 2; }
     String f = rr.unwrap();
     jout << path << "\n  size      " << f.len << " bytes\n";
+    if win_is_pe64(f) {                                       // a Windows program: the Windows layer runs it
+        i64 pe = win_u32(f, 0x3c);
+        jout << "  cpu       x86-64\n  bits      64\n  type      Windows program (PE), run by the Windows layer of simu86\n";
+        jout << "  entry     0x" << tohex(win_u64(f, pe + 24 + 24) + win_u32(f, pe + 24 + 16)) << "\n  can run   yes (kernel32 only: ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
+        return 0;
+    }
     if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { jout << "  kind      not an ELF program\n  can run   no\n"; return 1; }
     bool is64 = (f[4] & 255) == 2;
     i64 machine = ((f[19] & 255) << 8) | (f[18] & 255);

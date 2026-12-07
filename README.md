@@ -9,7 +9,7 @@ the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio
 | CPU | now | next |
 |---|---|---|
 | ARM64 | Linux programs (static) and the bare `virt` board: integer, scalar floating point, exceptions, timer, MMU, serial port, disk, screen | more of the vector instructions, a faster engine |
-| x86-64 | Linux programs (static): integer, SSE and SSE2 (floating point and vectors), the usual system calls: `simu86 run`, `stats`, `trace`, `info` (the core came from the tool jx86) | a bare machine for an operating system, AVX, threads |
+| x86-64 | Windows programs (a PE file; `kernel32` only, see below) and Linux programs (static): integer, SSE and SSE2 (floating point and vectors), the usual system calls: `simu86 run`, `stats`, `trace`, `info` (the core came from the tool jx86) | a bare machine for an operating system, AVX, threads |
 
 ## Try it
 ```
@@ -105,3 +105,6 @@ To build a `.jex` source you need the compiler [Jexcmp](https://github.com/C2k-s
 
 How to help: [CONTRIBUTING.md](CONTRIBUTING.md). The plan: [simu/docs/roadmap.md](simu/docs/roadmap.md).
 License: [Mozilla Public License 2.0](LICENSE).
+
+## Windows programs (a small wine of our own)
+`simu86 run prog.exe` runs a 64-bit Windows program on the x86-64 core. The file is read as a PE file; its import table says which functions of `kernel32.dll` it calls, and simu86 answers each one itself (no DLL is loaded): `ExitProcess`, `GetStdHandle`, `WriteFile`, `ReadFile`, `GetLastError`, `VirtualAlloc`, `VirtualFree`. A call to any other function stops the program and names it. Only programs whose image base is below 512 MB load (relocation is not done yet). `tests/make_pe.py OUT MESSAGE EXITCODE` writes a small program for trying it. This part is the file `simu/win.j` and can be left out.
