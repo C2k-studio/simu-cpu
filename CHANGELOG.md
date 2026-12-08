@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.1 (2026-12-08)
+* **Added: `/set NAME` with no value** shows a numbered list to choose from (`ram`: 64, 128, 256, 512, 1024 MB; `cpu`, `regs`, `base`, `color`, `report`): type a number, or a value of your own, or nothing to keep it. `/set NAME VALUE` works as before.
+* **Added:** `examples/get.jex`: a program for the empty machine that reads the keyboard (`input` line of the `#target` block and `Console::get()` of the library `<os>` 0.2.0); the test sends keys to it.
 ## 0.4.0 (2026-12-07)
 * **Added: the memory map:** `/map` at the prompt and `simu86 map` show where the RAM and each device of the empty machine are, with the registers of every device (serial port, exit device, disk, screen, touch and time, accelerator) and where the timer is (system registers).
 * **Added: a Windows layer** (`simu/win.j`, its own part of the engine): `simu86 run PROG.exe` runs a 64-bit Windows program (a PE file with an image base below 512 MB, such as the programs of `tests/make_pe.py`) on the x86-64 core. The loader reads the import table and answers the calls to `kernel32.dll` itself: `ExitProcess`, `TerminateProcess`, `GetStdHandle`, `WriteFile`, `ReadFile`, `GetLastError`, `VirtualAlloc`, `VirtualFree`. A function that is not provided stops the program with a message that names it (exit code 127). `simu86 info PROG.exe` tells what it is. A small "wine" of our own, to test the Windows target of jexcmp before it can run on a real PC; relocation, DLLs and the rest of Windows are not done. Tests: a program made by `tests/make_pe.py`.

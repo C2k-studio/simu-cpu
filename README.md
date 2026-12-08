@@ -52,7 +52,7 @@ simu86> /run
 | `/reset` | start the program again |
 | `/info` | what is loaded and where it is |
 | `/demo` | a small empty-machine program |
-| `/config`, `/set NAME VALUE`, `/defaults` | the settings |
+| `/config`, `/set NAME [VALUE]`, `/defaults` | the settings (`/set ram` alone gives a list to choose from) |
 | `/help`, `/exit` | |
 
 The same words work as commands: `simu86 [run] PROGRAM [ARGS]`, `simu86 boot KERNEL`, `simu86 stats PROGRAM`, `simu86 demo`, `simu86 config`, `simu86 set NAME VALUE`, `simu86 help`.

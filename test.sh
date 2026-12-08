@@ -3,6 +3,8 @@
 set -eu
 cd "$(dirname "$0")"
 export JCMP="${JCMP:-jexcmp}"
+# examples/get.jex imports the library <os> (jex install os, or a folder of the libraries here)
+[ -n "${J2K_PATH:-}" ] || { [ -d "$HOME/Jcmp-libs/libs" ] && export J2K_PATH="$HOME/Jcmp-libs/libs"; } || true
 sh build.sh >/dev/null
 sh simu/test.sh                       # the engine alone
 S="$PWD/_out/simu86"
