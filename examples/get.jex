@@ -1,0 +1,21 @@
+#target virt {
+    entry 0x40000000;
+    ram 0x40100000 1M;
+    stack 64K;
+    heap 64K;
+    console 0x09000000;
+    input 0x09000000;
+    exit 0x09100000;
+}
+#import <os>
+using Console;
+
+fn main() {
+    line("CosmOS");
+    while true {
+        line("wellcome");
+        i64 c = get();
+        if c == '5' { line("bye"); break; }
+    }
+    return 0;
+}

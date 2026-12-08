@@ -21,6 +21,7 @@ P() { printf "$1" | "$S" > o 2>&1 || true; }
 P '/set ram\n3\n/set cpu\narm64\n/exit\n'; grep -q "ram = 256" o && grep -q "cpu = arm64" o || bad "/set NAME: a list to choose from"
 P '/set ram\n\n/set ram 64\n/exit\n'; grep -q "1024 MB" o && grep -q "ram = 64" o || bad "/set NAME: an empty answer keeps the value"
 run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
+printf '12 5\n' | "$S" "$E/get.jex" > o 2>&1 || true; grep -q "bye" o && [ "$(grep -c wellcome o)" = 4 ] || bad "Console::get reads the input line (examples/get.jex)"
 run "$E/uart.jex" || bad "uart"; grep -q "bytes to the hardware" o || bad "uart: output"
 run demo || bad "demo"; grep -q "= 55" o && grep -q "branch (if)" o || bad "demo: output and report"
 printf '#import <stdlib>\nfnv main() { String[] a = Env::args(); double d = 1.5; jout << a[1] << " " << d * 2.0 << "\\n"; }\n' > p.jex
