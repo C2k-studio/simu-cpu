@@ -132,6 +132,39 @@ void cfg_show() {
     }
 }
 
+// the ready choices of a setting (empty: any value is typed)
+String[] cfg_choices(String name) {
+    String[] c = arr(8);
+    if name == "ram" { c.push("64"); c.push("128"); c.push("256"); c.push("512"); c.push("1024"); }
+    else if name == "cpu" { c.push("auto"); c.push("arm64"); c.push("x86-64"); }
+    else if name == "regs" { c.push("changed"); c.push("all"); }
+    else if name == "base" { c.push("hex"); c.push("dec"); }
+    else if name == "color" || name == "report" { c.push("on"); c.push("off"); }
+    return c;
+}
+
+// `/set NAME` with no value: a numbered list to choose from (a number, or type a value yourself); true when a value was set
+bool cfg_pick(String name) {
+    i64 k = cfg_find(name + "");
+    if k < 0 { jerr << "simu86: there is no setting " << name << " (/config shows them)\n"; return false; }
+    String[] c = cfg_choices(name + "");
+    if c.len == 0 { jout << "/set " << name << " VALUE    (" << set_help[k] << ")\n"; return false; }
+    jout << name << " is " << set_val[k] << ". Choose:\n";
+    for i in 0..c.len {
+        String unit = "";
+        if name == "ram" { unit = " MB"; }
+        jout << "  " << (i + 1) << "  " << c[i] << unit << "\n";
+    }
+    jout << "a number, or a value of your own (empty: keep): ";
+    flush_out();
+    String line = read_prompt_line().trim();
+    if line.len == 0 { return false; }
+    bool ok = false;
+    i64 n = number_of(line + "", @ok);
+    if ok && n >= 1 && n <= c.len { return cfg_set(name + "", c[n - 1] + ""); }
+    return cfg_set(name + "", line + "");
+}
+
 bool cfg_set(String name, String value) {
     i64 k = cfg_find(name + "");
     if k < 0 { jerr << "simu86: there is no setting " << name << " (/config shows them)\n"; return false; }
@@ -568,7 +601,7 @@ void help() {
     jout << "  /info         what is loaded\n";
     jout << "  /demo         try it now\n";
     jout << "  /config       settings\n";
-    jout << "  /set N V      change one\n";
+    jout << "  /set N [V]    change (no V: pick)\n";
     jout << "  /defaults     forget settings\n";
     jout << "  /exit         leave\n\n";
     jout << "As commands:\n";
@@ -651,7 +684,11 @@ bool command(String line) {
     }
     else if c == "info" { info(); }
     else if c == "config" { cfg_show(); }
-    else if c == "set" { if w.len < 3 { jout << "/set NAME VALUE    (/config shows the names)\n"; } else { cfg_set(w[1] + "", w[2] + ""); } }
+    else if c == "set" {
+        if w.len < 2 { jout << "/set NAME [VALUE]    (/config shows the names; without a value you choose from a list)\n"; }
+        else if w.len < 3 { cfg_pick(w[1] + ""); }
+        else { cfg_set(w[1] + "", w[2] + ""); }
+    }
     else if c == "defaults" { cfg_defaults(); cfg_save(); jout << "the settings are the first ones again\n"; }
     else { jout << "unknown command " << c << " (/help; type / for the list)\n"; }
     return true;

@@ -18,6 +18,8 @@ P() { printf "$1" | "$S" > o 2>&1 || true; }
 "$S" help | grep -q "^Examples" && "$S" help | grep -q "simu86 demo" || bad "help has examples"
 [ "$("$S" help | awk 'length($0) > 40' | wc -l | tr -d ' ')" = 0 ] || bad "a line of help is too long for a phone"
 "$S" map > o 2>&1; grep -q "0x09000000    serial port" o && grep -q "0x40000000    RAM" o && grep -q "0x0A000000    disk" o || bad "the memory map (simu86 map)"
+P '/set ram\n3\n/set cpu\narm64\n/exit\n'; grep -q "ram = 256" o && grep -q "cpu = arm64" o || bad "/set NAME: a list to choose from"
+P '/set ram\n\n/set ram 64\n/exit\n'; grep -q "1024 MB" o && grep -q "ram = 64" o || bad "/set NAME: an empty answer keeps the value"
 run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
 run "$E/uart.jex" || bad "uart"; grep -q "bytes to the hardware" o || bad "uart: output"
 run demo || bad "demo"; grep -q "= 55" o && grep -q "branch (if)" o || bad "demo: output and report"
