@@ -86,9 +86,10 @@ run boot "$T/h.elf" && grep -qx "OK" o || bad "a kernel in the RAM that writes f
 printf '#target virt {\n    entry 0x40000000;\n    ram 0x40100000 64M;\n    stack 64K;\n    console 0x09000000;\n    exit 0x09100000;\n}\nvoid main() { i64^ end = (i64^)0x44000000; end^ = 1; }\n' > "$T/p.jex"
 "$JCMP" "$T/p.jex" -o "$T/p.elf" >/dev/null 2>&1 || bad "build of p"; run boot "$T/p.elf" || true; grep -q "the RAM of the machine ends" o || bad "a write past the RAM says where it ends"
 # the install script: from a folder that stands for a release, with the checksum; a wrong checksum installs nothing
-R="$T/rel"; mkdir -p "$R"; cp "$S" "$R/simucli"; ( cd "$R" && sha256sum simucli > SHA256SUMS )
+A=simucli; case "$(uname -m)" in x86_64|amd64) A=simucli-linux-x86_64 ;; esac      # the file of the release for this machine
+R="$T/rel"; mkdir -p "$R"; cp "$S" "$R/$A"; ( cd "$R" && sha256sum "$A" > SHA256SUMS )
 SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin" > o 2>&1 || bad "install.sh"; [ "$("$T/bin/simucli" version)" = "simucli $(cat "$OLDPWD/VERSION")" ] || bad "the installed program"
-echo "0000000000000000000000000000000000000000000000000000000000000000  simucli" > "$R/SHA256SUMS"
+echo "0000000000000000000000000000000000000000000000000000000000000000  $A" > "$R/SHA256SUMS"
 SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin2" > o 2>&1 && bad "a wrong checksum must be refused"; [ ! -e "$T/bin2/simucli" ] || bad "nothing may be installed"
 # the line editor on a real screen: moving the cursor must not take letters away
 command -v python3 >/dev/null 2>&1 && { python3 "$OLDPWD/linetest.py" "$S" "simucli>" || bad "the line editor"; }

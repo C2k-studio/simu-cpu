@@ -15,9 +15,11 @@ while [ $# -gt 0 ]; do
         *) echo "install: unknown option '$1' (try --help)"; exit 1 ;;
     esac
 done
-case "$(uname -m)" in
-    aarch64|arm64) ;;
-    *) echo "install: simucli is built for Linux ARM64 (this machine is $(uname -m)); build it from the source"; exit 1 ;;
+# the file of the release for this machine: simucli (ARM64, as always) or simucli-linux-x86_64 (Linux x86-64, also in WSL)
+case "$(uname -s)-$(uname -m)" in
+    Linux-aarch64|Linux-arm64) ASSET="simucli" ;;
+    Linux-x86_64|Linux-amd64) ASSET="simucli-linux-x86_64" ;;
+    *) echo "install: simucli runs on Linux ARM64 and Linux x86-64 (this machine is $(uname -s) $(uname -m)); build it from the source (README)"; exit 1 ;;
 esac
 fetch() {   # fetch URL FILE
     case "$1" in file://*) cp "${1#file://}" "$2"; return ;; esac
@@ -34,8 +36,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "downloading from $BASE ..."
 fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"
-fetch "$BASE/simucli" "$TMP/simucli"
-WANT="$(grep ' simucli$' "$TMP/SHA256SUMS" | cut -d' ' -f1)"
+fetch "$BASE/$ASSET" "$TMP/simucli"
+WANT="$(grep " $ASSET\$" "$TMP/SHA256SUMS" | cut -d' ' -f1)"
 HAVE="$(sha256sum "$TMP/simucli" | cut -d' ' -f1)"
 [ -n "$WANT" ] && [ "$WANT" = "$HAVE" ] || { echo "install: the checksum of simucli does not match, nothing installed"; exit 1; }
 mkdir -p "$DIR"
