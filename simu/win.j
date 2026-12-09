@@ -1,4 +1,4 @@
-// win -- the Windows layer of simu86: a small "wine" of our own.   (license: MPL-2.0)
+// win -- the Windows layer of simucli: a small "wine" of our own.   (license: MPL-2.0)
 // It loads a 64-bit Windows program (a PE file) into the guest memory of the x86-64 core, and answers the calls the program makes to
 // kernel32.dll itself, one function at a time (a table by name, no DLL is loaded). It is its own part of the engine: it is taken out by
 // deleting this file and the three lines that call win_* in x86.j. The functions are added as programs need them.
@@ -66,15 +66,15 @@ i64 win_rva_to_off(String f, i64 rva) {
 i64 win_load(String path, String f) {
     i64 pe = win_u32(f, 0x3c);
     i64 opt = pe + 24;
-    if win_u16(f, opt) != 0x20b { jerr << "simu86: " << path << " is not a PE32+ program\n"; return 0; }
+    if win_u16(f, opt) != 0x20b { jerr << "simucli: " << path << " is not a PE32+ program\n"; return 0; }
     i64 entry = win_u32(f, opt + 16);
     i64 base = win_u64(f, opt + 24);
     i64 size_image = win_u32(f, opt + 56);
     i64 size_headers = win_u32(f, opt + 60);
     i64 dll = win_u16(f, pe + 22) & 0x2000;
-    if dll != 0 { jerr << "simu86: " << path << " is a DLL; simu86 runs programs (.exe)\n"; return 0; }
+    if dll != 0 { jerr << "simucli: " << path << " is a DLL; simucli runs programs (.exe)\n"; return 0; }
     if base < 0x10000 || base + size_image > x86_gsize / 2 {
-        jerr << "simu86: the image of " << path << " is at 0x" << tohex(base) << " (" << size_image << " bytes): simu86 loads programs whose base is below 0x" << tohex(x86_gsize / 2) << " (a program of jexcmp has 0x400000); relocation is not done yet\n";
+        jerr << "simucli: the image of " << path << " is at 0x" << tohex(base) << " (" << size_image << " bytes): simucli loads programs whose base is below 0x" << tohex(x86_gsize / 2) << " (a program of jexcmp has 0x400000); relocation is not done yet\n";
         return 0;
     }
     i64 hn = size_headers;
@@ -88,7 +88,7 @@ i64 win_load(String path, String f) {
         i64 va = win_u32(f, s + 12);
         i64 rawsize = win_u32(f, s + 16);
         i64 raw = win_u32(f, s + 20);
-        if raw + rawsize > f.len { jerr << "simu86: a section of " << path << " is cut off\n"; return 0; }
+        if raw + rawsize > f.len { jerr << "simucli: a section of " << path << " is cut off\n"; return 0; }
         for k = 0 < rawsize; k++ { x86_gm[base + va + k] = f[raw + k]; }
     }
     // the import table: every function gets a hook; the slot of the import address table (IAT) holds its address
@@ -146,7 +146,7 @@ void win_call() {
     String fn = name.slice(bang + 1, name.len);
     String dll = name.slice(0, bang);
     if !win_same(dll, "kernel32.dll") {
-        jerr << "simu86: the program calls " << name << " (a function of " << dll << "): only kernel32 is provided\n";
+        jerr << "simucli: the program calls " << name << " (a function of " << dll << "): only kernel32 is provided\n";
         x86_running = 0; x86_exit_code = 127; return;
     }
     bool f_exit = win_same(fn, "ExitProcess");
@@ -183,7 +183,7 @@ void win_call() {
         if len <= 0 || x86_mmap_next + len > x86_gsize - 0x1000000 { ret = 0; }
         else { ret = x86_mmap_next; x86_mmap_next += len; }
     } else if win_same(fn, "VirtualFree") { ret = 1; } else {
-        jerr << "simu86: the program calls " << name << ": not provided yet (simu86 answers ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
+        jerr << "simucli: the program calls " << name << ": not provided yet (simucli answers ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
         x86_running = 0; x86_exit_code = 127; return;
     }
     x86_r[0] = ret;

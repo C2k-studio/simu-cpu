@@ -98,8 +98,8 @@ void sm_tty_restore() {
 String sm_engine_version() { return "0.14.0"; }
 
 bool sm_is_board;
-// at the prompt of simu86 a fault of the program must not end simu86: the machine stops and the person can look at it
-bool sm_s86_stay;                   // true: a fault stops the machine; false: it ends simu86 with the code
+// at the prompt of simucli a fault of the program must not end simucli: the machine stops and the person can look at it
+bool sm_s86_stay;                   // true: a fault stops the machine; false: it ends simucli with the code
 bool sm_s86_broke;                  // the machine stopped because of a fault
 i64 sm_s86_scratch[4];              // what a bad address gives
 

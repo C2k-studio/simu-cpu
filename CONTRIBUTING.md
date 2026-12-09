@@ -1,4 +1,4 @@
-# Contributing to simu86
+# Contributing to simucli
 
 * Open an issue first for a large change.
 * The machine (instructions, devices, speed) is in the folder `simu/` and has its own rules ([simu/CONTRIBUTING.md](simu/CONTRIBUTING.md)); the files outside it are the command line around it. `simu/` must not use anything outside itself.

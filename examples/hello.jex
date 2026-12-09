@@ -1,4 +1,4 @@
-// a program for an empty machine (no operating system):   simu86 examples/hello.jex
+// a program for an empty machine (no operating system):   simucli examples/hello.jex
 #target virt {
     entry 0x40000000;
     ram 0x40100000 1M;

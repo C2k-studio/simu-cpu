@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 (2026-12-09)
+* **Renamed: the tool is now `simucli`** (it will hold the x86 / x86-64 and the ARM64 / ARM32 machines in one tool). The command, the source file (`simucli.jex`), the messages, the help, the docs, the tests and `install.sh` use the new name. The GitHub repository keeps its name for now.
+* **Compatible:** the command `simu86` still works for a few releases (`install.sh` makes a link; it prints one line that the name changed, then does the same); the settings of `~/.config/simu86/config` are still read when the new folder has none (they are saved under `~/.config/simucli` at the next `/set`).
+
 ## 0.4.1 (2026-12-08)
 * **Added: `/set NAME` with no value** shows a numbered list to choose from (`ram`: 64, 128, 256, 512, 1024 MB; `cpu`, `regs`, `base`, `color`, `report`): type a number, or a value of your own, or nothing to keep it. `/set NAME VALUE` works as before.
 * **Added:** `examples/get.jex`: a program for the empty machine that reads the keyboard (`input` line of the `#target` block and `Console::get()` of the library `<os>` 0.2.0); the test sends keys to it.

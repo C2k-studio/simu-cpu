@@ -1,41 +1,41 @@
-# simu86
+# simucli
 
 > **Learn:** every lesson of the project is on one page, [the learn hub](https://github.com/C2k-studio/Jexcmp/blob/main/docs/LEARN_HUB.md) (one section for each part: the language, the machine and the kernel, the libraries, the tools and the app) · [ศูนย์สารบัญภาษาไทย](https://github.com/C2k-studio/Jexcmp/blob/main/docs/LEARN_HUB.th.md) · [the teaching map](https://github.com/C2k-studio/Jexcmp/blob/main/docs/learn/MAP.md)
 
-**Run a program on a simulated CPU and look inside.** simu86 is a command line tool and its engine [**simu**](simu/README.md): step one instruction, read the registers
+**Run a program on a simulated CPU and look inside.** simucli is a command line tool and its engine [**simu**](simu/README.md): step one instruction, read the registers
 and the memory, stop at an address, see in words what a program did, and boot a program on an **empty machine** with no operating system, which is
 the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio/Jexcmp). It runs on an ARM64 Linux system (a phone with Termux or exshell works).
 
 | CPU | now | next |
 |---|---|---|
 | ARM64 | Linux programs (static) and the bare `virt` board: integer, scalar floating point, exceptions, timer, MMU, serial port, disk, screen | more of the vector instructions, a faster engine |
-| x86-64 | Windows programs (a PE file; `kernel32` only, see below) and Linux programs (static): integer, SSE and SSE2 (floating point and vectors), the usual system calls: `simu86 run`, `stats`, `trace`, `info` (the core came from the tool jx86) | a bare machine for an operating system, AVX, threads |
+| x86-64 | Windows programs (a PE file; `kernel32` only, see below) and Linux programs (static): integer, SSE and SSE2 (floating point and vectors), the usual system calls: `simucli run`, `stats`, `trace`, `info` (the core came from the tool jx86) | a bare machine for an operating system, AVX, threads |
 
 ## Try it
 ```
-simu86 run prog-x86      # a static x86-64 Linux program (the file tells the CPU): run it
-simu86 stats prog-x86    # run it and say what kinds of instructions it did, and how fast
-simu86 trace prog-x86 20 # the address and the bytes of the first 20 instructions
-simu86 info FILE         # what a program file is, and whether simu86 can run it
-simu86 map               # the memory map of the empty machine: RAM, the devices and their registers
-simu86 cpus              # what each CPU can do
-simu86 demo                     # a small machine is built, run and explained
-simu86 examples/hello.jex       # build and run a program for the empty machine
-simu86 stats my.jex             # run it and say what kinds of instructions it did
-simu86                          # the prompt: type / to see the commands
+simucli run prog-x86      # a static x86-64 Linux program (the file tells the CPU): run it
+simucli stats prog-x86    # run it and say what kinds of instructions it did, and how fast
+simucli trace prog-x86 20 # the address and the bytes of the first 20 instructions
+simucli info FILE         # what a program file is, and whether simucli can run it
+simucli map               # the memory map of the empty machine: RAM, the devices and their registers
+simucli cpus              # what each CPU can do
+simucli demo                     # a small machine is built, run and explained
+simucli examples/hello.jex       # build and run a program for the empty machine
+simucli stats my.jex             # run it and say what kinds of instructions it did
+simucli                          # the prompt: type / to see the commands
 ```
 
 ## The prompt
 ```
-simu86> /load examples/hello.jex
+simucli> /load examples/hello.jex
 loaded examples/hello.jex: a bare ARM64 program on the empty machine (RAM 64 MB), starts at 0x400000b0
-simu86> /step 3
+simucli> /step 3
 0x400000b0  140000e6  jump
 ...
-simu86> /regs
-simu86> /mem 0x40100000 64
-simu86> /break 0x40000448
-simu86> /run
+simucli> /regs
+simucli> /mem 0x40100000 64
+simucli> /break 0x40000448
+simucli> /run
 ```
 
 | command | what it does |
@@ -55,11 +55,11 @@ simu86> /run
 | `/config`, `/set NAME [VALUE]`, `/defaults` | the settings (`/set ram` alone gives a list to choose from) |
 | `/help`, `/exit` | |
 
-The same words work as commands: `simu86 [run] PROGRAM [ARGS]`, `simu86 boot KERNEL`, `simu86 stats PROGRAM`, `simu86 demo`, `simu86 config`, `simu86 set NAME VALUE`, `simu86 help`.
+The same words work as commands: `simucli [run] PROGRAM [ARGS]`, `simucli boot KERNEL`, `simucli stats PROGRAM`, `simucli demo`, `simucli config`, `simucli set NAME VALUE`, `simucli help`.
 The exit code is the one of the program (139: it used an address with no memory; 132: an instruction that is not simulated yet; 124: the limit).
 
 ## Settings
-Kept in `~/.config/simu86/config` (a text file).
+Kept in `~/.config/simucli/config` (a text file).
 
 | name | values (the first is the usual one) | meaning |
 |---|---|---|
@@ -79,12 +79,12 @@ A program with a `#target virt` block has no operating system under it: it start
 
 ## Build and test
 ```
-sh build.sh      # _out/simu86   (needs jexcmp; JCMP=path chooses it)
+sh build.sh      # _out/simucli   (needs jexcmp; JCMP=path chooses it)
 sh test.sh
 ```
 
 ## Install
-In exshell: `ex install simu86`. Anywhere on Linux ARM64 (a phone with Termux too), from the releases of this repository:
+In exshell: `ex install simucli`. Anywhere on Linux ARM64 (a phone with Termux too), from the releases of this repository:
 ```
 curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu86/main/install.sh | sh
 ```
@@ -93,14 +93,14 @@ The program is also on the [releases page](https://github.com/C2k-studio/simu86/
 To build a `.jex` source you need the compiler [Jexcmp](https://github.com/C2k-studio/Jexcmp) (`jexcmp`).
 
 ## A short lesson
-1. `simu86 demo` and read the program and the report.
-2. `simu86`, then `/load examples/uart.jex`, `/step 5`, `/regs`.
+1. `simucli demo` and read the program and the report.
+2. `simucli`, then `/load examples/uart.jex`, `/step 5`, `/regs`.
 3. Change the text in `examples/uart.jex`, `/load` it again and `/run`.
 
 ## Files
 | file or folder | what is in it |
 |---|---|
-| `simu86.jex` | the command line: commands, settings, building a source, reports |
+| `simucli.jex` | the command line: commands, settings, building a source, reports |
 | `s86_line.j` | the line editor of the prompt (from the tool `ascode`) |
 | [`simu/`](simu/README.md) | **the engine**: the CPU, the system calls, the machine and its devices. It has its own interface, documents and tests and uses nothing outside its folder: copy the folder into your project and `#import "simu"` |
 
@@ -108,4 +108,4 @@ How to help: [CONTRIBUTING.md](CONTRIBUTING.md). The plan: [simu/docs/roadmap.md
 License: [Mozilla Public License 2.0](LICENSE).
 
 ## Windows programs (a small wine of our own)
-`simu86 run prog.exe` runs a 64-bit Windows program on the x86-64 core. The file is read as a PE file; its import table says which functions of `kernel32.dll` it calls, and simu86 answers each one itself (no DLL is loaded): `ExitProcess`, `GetStdHandle`, `WriteFile`, `ReadFile`, `GetLastError`, `VirtualAlloc`, `VirtualFree`. A call to any other function stops the program and names it. Only programs whose image base is below 512 MB load (relocation is not done yet). `tests/make_pe.py OUT MESSAGE EXITCODE` writes a small program for trying it. This part is the file `simu/win.j` and can be left out.
+`simucli run prog.exe` runs a 64-bit Windows program on the x86-64 core. The file is read as a PE file; its import table says which functions of `kernel32.dll` it calls, and simucli answers each one itself (no DLL is loaded): `ExitProcess`, `GetStdHandle`, `WriteFile`, `ReadFile`, `GetLastError`, `VirtualAlloc`, `VirtualFree`. A call to any other function stops the program and names it. Only programs whose image base is below 512 MB load (relocation is not done yet). `tests/make_pe.py OUT MESSAGE EXITCODE` writes a small program for trying it. This part is the file `simu/win.j` and can be left out.

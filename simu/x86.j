@@ -3,9 +3,9 @@
 #import <math>
 // simu: the x86-64 core. It runs a static x86-64 Linux program one instruction at a time: the integer instructions that compilers write, the
 // string instructions with rep, SSE and SSE2 (floating point and integer vectors), and the Linux system calls that a program without a library
-// needs. It came from the tool jx86 (step E1 to E3 of docs/design/29 and 40) and was moved here so that one tool, simu86, has both CPUs.
+// needs. It came from the tool jx86 (step E1 to E3 of docs/design/29 and 40) and was moved here so that one tool, simucli, has both CPUs.
 // The state is in globals with the prefix x86_ (as the ARM64 core has sm_); the functions at the end, x86_open / x86_go / x86_report, are what
-// simu86 calls. Not yet: AVX, x87, threads, a dynamic loader, a bare (no operating system) machine.
+// simucli calls. Not yet: AVX, x87, threads, a dynamic loader, a bare (no operating system) machine.
 
 // ---------- the guest: memory, registers, flags
 char^ x86_gm;                       // the guest memory: guest address a is gm[a]
@@ -30,7 +30,7 @@ i64 x86_xh[16];
 #import "win"                      // the Windows layer: a PE file, and the kernel32 functions it calls (a part of its own)
 
 void x86_fault(String msg) {
-    jerr << "simu86: " << msg << " at rip=0x" << tohex(x86_rip) << "\n";
+    jerr << "simucli: " << msg << " at rip=0x" << tohex(x86_rip) << "\n";
     x86_running = 0;
     x86_exit_code = 139;
 }
@@ -397,7 +397,7 @@ i64 x86_do_syscall() {
         return 0;
     }
     if nr == 131 || nr == 100132 { return 0; }                                                  // sigaltstack: there are no signals here, nothing to do
-    jerr << "simu86: the system call " << nr << " is not implemented (the program goes on with an error from it)\n";
+    jerr << "simucli: the system call " << nr << " is not implemented (the program goes on with an error from it)\n";
     return -38;
 }
 
@@ -407,7 +407,7 @@ i64 x86_rip_start;
 void x86_unknown(i64 op, i64 op2) {
     String bytes = "";
     for i in 0..8 { bytes = bytes + padl(tohex(x86_rd8(x86_rip_start + i)), 2) + " "; }
-    jerr << "simu86: unknown instruction " << tohex(op) << " " << tohex(op2) << "  [" << bytes << "] at rip=0x" << tohex(x86_rip_start) << "\n";
+    jerr << "simucli: unknown instruction " << tohex(op) << " " << tohex(op2) << "  [" << bytes << "] at rip=0x" << tohex(x86_rip_start) << "\n";
     x86_running = 0;
     x86_exit_code = 132;
 }
@@ -1255,15 +1255,15 @@ void x86_step() {
 
 i64 x86_load_elf(String path, String[] args, i64 first_arg) {
     Result<String, Error> rr = Fs::read_bytes(path);
-    if rr.is_err() { jerr << "simu86: cannot read " << path << "\n"; return 0; }
+    if rr.is_err() { jerr << "simucli: cannot read " << path << "\n"; return 0; }
     String f = rr.unwrap();
-    if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { jerr << "simu86: " << path << " is not an ELF file\n"; return 0; }
-    if (f[4] & 255) != 2 { jerr << "simu86: " << path << " is a 32 bit program; simu86 runs 64 bit ones\n"; return 0; }
+    if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { jerr << "simucli: " << path << " is not an ELF file\n"; return 0; }
+    if (f[4] & 255) != 2 { jerr << "simucli: " << path << " is a 32 bit program; simucli runs 64 bit ones\n"; return 0; }
     i64 machine = ((f[19] & 255) << 8) | (f[18] & 255);
-    if machine != 0x3e { jerr << "simu86: " << path << " is not an x86-64 program (the machine number of its header is " << machine << ")\n"; return 0; }
+    if machine != 0x3e { jerr << "simucli: " << path << " is not an x86-64 program (the machine number of its header is " << machine << ")\n"; return 0; }
     i64 etype = ((f[17] & 255) << 8) | (f[16] & 255);
     if etype != 2 {
-        jerr << "simu86: " << path << " is a dynamic or position independent program (it needs a loader and libraries); simu86 runs static ones.\n";
+        jerr << "simucli: " << path << " is a dynamic or position independent program (it needs a loader and libraries); simucli runs static ones.\n";
         jerr << "      Make one with:  clang -static -no-pie -nostdlib ...   (or a program of jexcmp)\n";
         return 0;
     }
@@ -1285,7 +1285,7 @@ i64 x86_load_elf(String path, String[] args, i64 first_arg) {
             filesz = filesz | ((f[o + 32 + i] & 255) << (8 * i));
             memsz = memsz | ((f[o + 40 + i] & 255) << (8 * i));
         }
-        if vaddr < 0 || vaddr + memsz > x86_gsize / 2 { jerr << "simu86: a segment is outside the guest memory (0x" << tohex(vaddr) << ")\n"; return 0; }
+        if vaddr < 0 || vaddr + memsz > x86_gsize / 2 { jerr << "simucli: a segment is outside the guest memory (0x" << tohex(vaddr) << ")\n"; return 0; }
         for i in 0..filesz { x86_gm[vaddr + i] = f[off + i]; }
         if vaddr + memsz > top { top = vaddr + memsz; }
     }
@@ -1392,7 +1392,7 @@ i64 x86_kind(i64 k) {
 }
 
 
-// ---------------------------------------------------------------- what simu86 calls
+// ---------------------------------------------------------------- what simucli calls
 
 // the memory of the guest and the program in it: 1 when it is loaded, 0 when it is not (the reason is said)
 i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bool counting, bool tracing) {
@@ -1404,7 +1404,7 @@ i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bo
     x86_gsize = 1 << 30;
     x86_gm = (char^)Sys::mmap(x86_gsize);
     if x86_gm == null { x86_gsize = 1 << 28; x86_gm = (char^)Sys::mmap(x86_gsize); }
-    if x86_gm == null { jerr << "simu86: cannot get memory for the program (close apps: the phone is full)\n"; return 0; }
+    if x86_gm == null { jerr << "simucli: cannot get memory for the program (close apps: the phone is full)\n"; return 0; }
     Result<String, Error> pr = Fs::read_bytes(path);
     bool is_pe = false;
     String pdata = "";
@@ -1446,7 +1446,7 @@ i64 x86_go() {
 i64 x86_code() { return x86_exit_code; }
 i64 x86_count() { return x86_icount; }
 
-// the kinds of instructions, the most used first (simu86 stats)
+// the kinds of instructions, the most used first (simucli stats)
 void x86_report_kinds() {
     i64 sum[20];
     for k in 0..20 { sum[k] = 0; }
@@ -1465,9 +1465,9 @@ void x86_report_kinds() {
     }
 }
 
-// the opcodes that ran most (simu86 run --count)
+// the opcodes that ran most (simucli run --count)
 void x86_report_ops() {
-    jerr << "simu86: " << x86_icount << " instructions\n";
+    jerr << "simucli: " << x86_icount << " instructions\n";
     for rank in 0..12 {
         i64 best = -1; i64 bc = 0;
         for k in 0..512 { if x86_ops[k] > bc { bc = x86_ops[k]; best = k; } }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """make_pe.py OUT [MESSAGE [EXITCODE]]: writes a small 64-bit Windows program (a PE file) that prints MESSAGE through kernel32
-(GetStdHandle, WriteFile) and ends with ExitProcess(EXITCODE). No compiler of Windows is needed: this is how simu86 tests its Windows layer
+(GetStdHandle, WriteFile) and ends with ExitProcess(EXITCODE). No compiler of Windows is needed: this is how simucli tests its Windows layer
 until jexcmp writes PE files itself. The file has a real import table (one descriptor, kernel32.dll), image base 0x400000."""
 import struct, sys
 

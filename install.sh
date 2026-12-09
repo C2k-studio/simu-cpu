@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh -- download simu86 from the releases of github.com/C2k-studio/simu86, check its SHA-256 and put it in a folder.
+# install.sh -- download simucli from the releases of github.com/C2k-studio/simu86, check its SHA-256 and put it in a folder.
 #   curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu86/main/install.sh | sh
 # Options (after `sh -s --`): --dir FOLDER (default: $PREFIX/bin on Termux and exshell, else ~/.local/bin), --version X.Y.Z (default: the latest)
 # SIMU86_BASE=URL downloads from another place (a mirror, or file:///folder).
@@ -17,7 +17,7 @@ while [ $# -gt 0 ]; do
 done
 case "$(uname -m)" in
     aarch64|arm64) ;;
-    *) echo "install: simu86 is built for Linux ARM64 (this machine is $(uname -m)); build it from the source"; exit 1 ;;
+    *) echo "install: simucli is built for Linux ARM64 (this machine is $(uname -m)); build it from the source"; exit 1 ;;
 esac
 fetch() {   # fetch URL FILE
     case "$1" in file://*) cp "${1#file://}" "$2"; return ;; esac
@@ -34,13 +34,14 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "downloading from $BASE ..."
 fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"
-fetch "$BASE/simu86" "$TMP/simu86"
-WANT="$(grep ' simu86$' "$TMP/SHA256SUMS" | cut -d' ' -f1)"
-HAVE="$(sha256sum "$TMP/simu86" | cut -d' ' -f1)"
-[ -n "$WANT" ] && [ "$WANT" = "$HAVE" ] || { echo "install: the checksum of simu86 does not match, nothing installed"; exit 1; }
+fetch "$BASE/simucli" "$TMP/simucli"
+WANT="$(grep ' simucli$' "$TMP/SHA256SUMS" | cut -d' ' -f1)"
+HAVE="$(sha256sum "$TMP/simucli" | cut -d' ' -f1)"
+[ -n "$WANT" ] && [ "$WANT" = "$HAVE" ] || { echo "install: the checksum of simucli does not match, nothing installed"; exit 1; }
 mkdir -p "$DIR"
-cp "$TMP/simu86" "$DIR/.simu86.new"
-chmod +x "$DIR/.simu86.new"
-mv -f "$DIR/.simu86.new" "$DIR/simu86"
-echo "installed: $DIR/simu86  ($("$DIR/simu86" version))"
+cp "$TMP/simucli" "$DIR/.simucli.new"
+chmod +x "$DIR/.simucli.new"
+mv -f "$DIR/.simucli.new" "$DIR/simucli"
+ln -sf simucli "$DIR/simu86"            # the old name stays for a few releases (it prints one line that the name changed)
+echo "installed: $DIR/simucli  ($("$DIR/simucli" version))"
 case ":$PATH:" in *":$DIR:"*) ;; *) echo "add the folder to your PATH:  export PATH=\"$DIR:\$PATH\"" ;; esac

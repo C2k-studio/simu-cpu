@@ -5,7 +5,7 @@ break points, count what it does. It runs static Linux programs and **bare progr
 MMU, serial port, disk, screen), so it can carry an operating system you write. One file, [`simu.j`](simu.j), written in
 [Jex](https://github.com/C2k-studio/Jexcmp).
 
-This folder is the engine of [simu86](../README.md) (the command line tool around it). It uses nothing outside the folder: copy it into your project.
+This folder is the engine of [simucli](../README.md) (the command line tool around it). It uses nothing outside the folder: copy it into your project.
 
 ## Use it
 ```jex

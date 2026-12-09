@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
 // distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// simu86: a machine to run programs on and to look inside them. `simu86` opens its prompt; the same words work as commands:
-//   simu86 [run] PROG [ARGS]   simu86 stats PROG   simu86 demo   simu86 config | set NAME VALUE | help | version
+// simucli: a machine to run programs on and to look inside them. `simucli` opens its prompt; the same words work as commands:
+//   simucli [run] PROG [ARGS]   simucli stats PROG   simucli demo   simucli config | set NAME VALUE | help | version
 // The machine itself is the engine simu (a separate project); this file is the command line around it.
 // PROG is a .jex source (built with jexcmp) or an ARM64 static program: a Linux program, or a bare one (#target virt) that runs on the empty machine.
 #import <stdlib>
@@ -24,9 +24,9 @@ String read_text_line(bool hidden) {
 }
 #import "s86_line"
 
-String s86_version() { return "0.4.1"; }
+String s86_version() { return "0.5.0"; }
 
-// ---------------------------------------------------------------- settings: ~/.config/simu86/config, lines NAME VALUE
+// ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;
 String[] set_val;
 String[] set_help;
@@ -38,8 +38,8 @@ void cfg_one(String name, String value, String help) {
 }
 
 String cfg_dir() {
-    switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { return h + "/.config/simu86"; } } Option::None: { } }
-    return ".simu86";
+    switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { return h + "/.config/simucli"; } } Option::None: { } }
+    return ".simucli";
 }
 
 void cfg_defaults() {
@@ -100,6 +100,10 @@ String cfg_wrong(String name, String v) {
 void cfg_load() {
     cfg_defaults();
     Result<String, Error> r = Fs::read_text(cfg_dir() + "/config");
+    if r.is_err() {
+        // the settings of the old name (simu86) stay readable: they are saved in the new folder at the next /set
+        switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { r = Fs::read_text(h + "/.config/simu86/config"); } } Option::None: { } }
+    }
     if r.is_err() { return; }
     String t = r.take();
     String[] lines = t.split("\n");
@@ -119,7 +123,7 @@ void cfg_save() {
     String t = "";
     for i in 0..set_name.len { t = t + set_name[i] + " " + set_val[i] + "\n"; }
     Result<i64, Error> w = Fs::write_text(cfg_dir() + "/config", t + "");
-    if w.is_err() { jerr << "simu86: the settings cannot be saved in " << cfg_dir() << "\n"; }
+    if w.is_err() { jerr << "simucli: the settings cannot be saved in " << cfg_dir() << "\n"; }
 }
 
 void cfg_show() {
@@ -146,7 +150,7 @@ String[] cfg_choices(String name) {
 // `/set NAME` with no value: a numbered list to choose from (a number, or type a value yourself); true when a value was set
 bool cfg_pick(String name) {
     i64 k = cfg_find(name + "");
-    if k < 0 { jerr << "simu86: there is no setting " << name << " (/config shows them)\n"; return false; }
+    if k < 0 { jerr << "simucli: there is no setting " << name << " (/config shows them)\n"; return false; }
     String[] c = cfg_choices(name + "");
     if c.len == 0 { jout << "/set " << name << " VALUE    (" << set_help[k] << ")\n"; return false; }
     jout << name << " is " << set_val[k] << ". Choose:\n";
@@ -167,9 +171,9 @@ bool cfg_pick(String name) {
 
 bool cfg_set(String name, String value) {
     i64 k = cfg_find(name + "");
-    if k < 0 { jerr << "simu86: there is no setting " << name << " (/config shows them)\n"; return false; }
+    if k < 0 { jerr << "simucli: there is no setting " << name << " (/config shows them)\n"; return false; }
     String wrong = cfg_wrong(name + "", value + "");
-    if wrong.len > 0 { jerr << "simu86: " << wrong << "\n"; return false; }
+    if wrong.len > 0 { jerr << "simucli: " << wrong << "\n"; return false; }
     set_val[k] = value + "";
     cfg_save();
     jout << name << " = " << value << "\n";
@@ -293,7 +297,7 @@ bool is_bare_source(String path) {
 
 
 // ---------------------------------------------------------------- an x86-64 program: run, stats, trace, info
-// simu86 [run|stats|trace] PROG [ARGS]   options before PROG: --limit N  --time  --no-env  --count  (trace: the number of instructions comes after PROG)
+// simucli [run|stats|trace] PROG [ARGS]   options before PROG: --limit N  --time  --no-env  --count  (trace: the number of instructions comes after PROG)
 i64 x86_cli(String cmd, String[] a, i64 at) {
     bool show_time = false;
     bool counting = false;
@@ -305,15 +309,15 @@ i64 x86_cli(String cmd, String[] a, i64 at) {
         if opt == "--count" { counting = true; }
         else if opt == "--time" { show_time = true; }
         else if opt == "--no-env" { with_env = false; }
-        else if opt == "--limit" && at + 1 < a.len { at += 1; limit = a[at].to_int(); if limit < 1 { jerr << "simu86: --limit N needs a number from 1\n"; return 2; } }
-        else { jerr << "simu86: unknown option " << opt << " (simu86 help)\n"; return 2; }
+        else if opt == "--limit" && at + 1 < a.len { at += 1; limit = a[at].to_int(); if limit < 1 { jerr << "simucli: --limit N needs a number from 1\n"; return 2; } }
+        else { jerr << "simucli: unknown option " << opt << " (simucli help)\n"; return 2; }
         at += 1;
     }
-    if at >= a.len { jerr << "simu86: which program? (simu86 help)\n"; return 2; }
+    if at >= a.len { jerr << "simucli: which program? (simucli help)\n"; return 2; }
     String prog = a[at] + "";
     String[] pargs = a;
     i64 pat = at;
-    if tracing {                                              // simu86 trace PROG [N]: the first N (50) instructions
+    if tracing {                                              // simucli trace PROG [N]: the first N (50) instructions
         i64 n = 50;
         if at + 1 < a.len { i64 v = (a[at + 1] + "").to_int(); if v > 0 { n = v; } }
         if limit == 0 { limit = n; }
@@ -324,27 +328,27 @@ i64 x86_cli(String cmd, String[] a, i64 at) {
     i64 t0 = Time::now_ms();
     i64 why = x86_go();
     i64 code = x86_code();
-    if why == 2 && !tracing { jerr << "simu86: the limit of " << limit << " instructions is reached\n"; code = 124; }
+    if why == 2 && !tracing { jerr << "simucli: the limit of " << limit << " instructions is reached\n"; code = 124; }
     if show_time {
         i64 ms = Time::now_ms() - t0;
         i64 mips = 0; if ms > 0 { mips = x86_count() / ms / 1000; }
-        jerr << "simu86: " << x86_count() << " instructions in " << ms << " ms (about " << mips << " million a second)\n";
+        jerr << "simucli: " << x86_count() << " instructions in " << ms << " ms (about " << mips << " million a second)\n";
     }
     if cmd == "stats" { x86_report_kinds(); return (int)code; }
     if counting { x86_report_ops(); }
     return (int)code;
 }
 
-// simu86 info PROG: what the file is and which of the CPUs can run it
+// simucli info PROG: what the file is and which of the CPUs can run it
 i64 elf_info(String path) {
-    if !Fs::exists(path) { jerr << "simu86: " << path << " is not there\n"; return 2; }
+    if !Fs::exists(path) { jerr << "simucli: " << path << " is not there\n"; return 2; }
     Result<String, Error> rr = Fs::read_bytes(path);
-    if rr.is_err() { jerr << "simu86: cannot read " << path << "\n"; return 2; }
+    if rr.is_err() { jerr << "simucli: cannot read " << path << "\n"; return 2; }
     String f = rr.unwrap();
     jout << path << "\n  size      " << f.len << " bytes\n";
     if win_is_pe64(f) {                                       // a Windows program: the Windows layer runs it
         i64 pe = win_u32(f, 0x3c);
-        jout << "  cpu       x86-64\n  bits      64\n  type      Windows program (PE), run by the Windows layer of simu86\n";
+        jout << "  cpu       x86-64\n  bits      64\n  type      Windows program (PE), run by the Windows layer of simucli\n";
         jout << "  entry     0x" << tohex(win_u64(f, pe + 24 + 24) + win_u32(f, pe + 24 + 16)) << "\n  can run   yes (kernel32 only: ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
         return 0;
     }
@@ -385,7 +389,7 @@ i64 elf_info(String path) {
         jout << "  segments  " << loads << " to load, up to 0x" << tohex(top) << "\n";
     }
     bool ok = is64 && etype == 2 && (machine == 0x3e || machine == 0xb7) && !interp;
-    if ok { jout << "  can run   yes: simu86 run " << path << "\n"; return 0; }
+    if ok { jout << "  can run   yes: simucli run " << path << "\n"; return 0; }
     jout << "  can run   no: ";
     if !is64 { jout << "32 bit programs are not supported\n"; }
     else if machine != 0x3e && machine != 0xb7 { jout << "the CPU is not x86-64 or arm64\n"; }
@@ -406,20 +410,20 @@ bool m_boot;                     // the person asked for the empty machine
 bool open_program(String name) {
     String path = real_path(name + "");
     bool there = Fs::exists(path + "");
-    if !there { jerr << "simu86: " << path << " is not there\n"; return false; }
+    if !there { jerr << "simucli: " << path << " is not there\n"; return false; }
     forget_built();
     m_loaded = false;
     m_source = path + "";
     m_elf = path + "";
     if path.ends_with(".jex") || path.ends_with(".jk") {
-        String out = temp_folder() + "/simu86_prog_" + stg(Sys::getpid());
+        String out = temp_folder() + "/simucli_prog_" + stg(Sys::getpid());
         String[] a = arr(4);
         a.push(path + "");
         a.push("-o");
         a.push(out + "");
         flush_out();
         Result<i64, Error> pr = Proc::run(cfg("compiler"), a);
-        if pr.is_err() { jerr << "simu86: the compiler was not found (ex install jexcmp, or /set compiler PATH)\n"; return false; }
+        if pr.is_err() { jerr << "simucli: the compiler was not found (ex install jexcmp, or /set compiler PATH)\n"; return false; }
         if pr.take() != 0 { return false; }
         bool made = Fs::exists(out + "");
         if !made { return false; }
@@ -439,8 +443,8 @@ bool open_program(String name) {
 // the answer of the engine to a load: "" is good, else it is shown
 bool told(String why) {
     if why.len == 0 { return true; }
-    jerr << "simu86: " << why << "\n";
-    if why.contains("x86-64") { jerr << "        an x86-64 program runs from the command line: simu86 run FILE   (also stats, trace, info)\n"; }
+    jerr << "simucli: " << why << "\n";
+    if why.contains("x86-64") { jerr << "        an x86-64 program runs from the command line: simucli run FILE   (also stats, trace, info)\n"; }
     return false;
 }
 
@@ -570,11 +574,11 @@ void info() {
 }
 
 String demo_source() {
-    return "// the demo of simu86: a program for a machine without an operating system\n#target virt {\n    entry 0x40000000;\n    ram 0x40100000 1M;\n    stack 64K;\n    console 0x09000000;\n    exit 0x09100000;\n}\n#import <stdlib>\n\nfnv main() {\n    jout << \"hello from an empty machine\\n\";\n    int sum = 0;\n    for i in 1..11 { sum += i; }\n    jout << \"1 + 2 + ... + 10 = \" << sum << \"\\n\";\n}\n";
+    return "// the demo of simucli: a program for a machine without an operating system\n#target virt {\n    entry 0x40000000;\n    ram 0x40100000 1M;\n    stack 64K;\n    console 0x09000000;\n    exit 0x09100000;\n}\n#import <stdlib>\n\nfnv main() {\n    jout << \"hello from an empty machine\\n\";\n    int sum = 0;\n    for i in 1..11 { sum += i; }\n    jout << \"1 + 2 + ... + 10 = \" << sum << \"\\n\";\n}\n";
 }
 
 bool open_demo() {
-    String src = temp_folder() + "/simu86_demo.jex";
+    String src = temp_folder() + "/simucli_demo.jex";
     Fs::write_text(src + "", demo_source());
     jout << demo_source() << "\n";
     m_args = arr(4);
@@ -582,7 +586,7 @@ bool open_demo() {
 }
 
 void help() {
-    jout << "simu86 " << s86_version() << ": run a program and look\n";
+    jout << "simucli " << s86_version() << ": run a program and look\n";
     jout << "inside the machine (ARM64)\n\n";
     jout << "  /dir [DIR]    what is in a folder\n";
     jout << "  /cd DIR       go to a folder\n";
@@ -605,13 +609,13 @@ void help() {
     jout << "  /defaults     forget settings\n";
     jout << "  /exit         leave\n\n";
     jout << "As commands:\n";
-    jout << "  simu86 FILE [ARGS]\n";
-    jout << "  simu86 stats FILE\n";
-    jout << "  simu86 demo | config\n\n";
+    jout << "  simucli FILE [ARGS]\n";
+    jout << "  simucli stats FILE\n";
+    jout << "  simucli demo | config\n\n";
     jout << "Examples:\n";
-    jout << "  simu86 demo\n";
-    jout << "  simu86 prog.jex\n";
-    jout << "  simu86 stats prog.jex\n";
+    jout << "  simucli demo\n";
+    jout << "  simucli prog.jex\n";
+    jout << "  simucli stats prog.jex\n";
     jout << "  /load prog.jex, /break A,\n  /run, /regs, /step 5\n";
 }
 
@@ -695,13 +699,16 @@ bool command(String line) {
 }
 
 i64 main() {
+    // the command was called simu86 before 0.5.0: a link or a copy with that name says so once, then works as simucli
+    String own = stg(Sys::arg(0));
+    if own.ends_with("simu86") { jerr << "simu86 is now called simucli (this name still works for a few releases)\n"; }
     Simu::init();
     m_args = arr(4);
     cfg_load();
     String[] a = Env::args();
     if a.len < 2 {                                                 // the prompt
         ln_history = arr(32);
-        if Sys::isatty(0) == 0 { jout << "simu86 " << s86_version() << "  (type / for the commands, /demo to try)\n"; }
+        if Sys::isatty(0) == 0 { jout << "simucli " << s86_version() << "  (type / for the commands, /demo to try)\n"; }
         while true {
             String line = read_prompt_line();
             if ln_leave && line.len == 0 { break; }
@@ -716,17 +723,17 @@ i64 main() {
     }
     String c = a[1] + "";
     if c == "help" || c == "--help" || c == "-h" { help(); return 0; }
-    if c == "version" || c == "--version" || c == "-V" { jout << "simu86 " << s86_version() << "\n"; return 0; }
+    if c == "version" || c == "--version" || c == "-V" { jout << "simucli " << s86_version() << "\n"; return 0; }
     if c == "config" { cfg_show(); return 0; }
-    if c == "set" { if a.len < 4 { jerr << "simu86 set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
+    if c == "set" { if a.len < 4 { jerr << "simucli set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
     if c == "cpus" { cpus_text(); return 0; }
     if c == "map" { show_map(); return 0; }
-    if c == "info" { if a.len < 3 { jerr << "simu86: info needs a program (simu86 help)\n"; return 2; } return elf_info(real_path(a[2] + "")); }
+    if c == "info" { if a.len < 3 { jerr << "simucli: info needs a program (simucli help)\n"; return 2; } return elf_info(real_path(a[2] + "")); }
     i64 at = 1;
     bool stats = false;
     bool demo = false;
     if c == "trace" {                                              // the first instructions of an x86-64 program
-        if a.len < 3 { jerr << "simu86: trace needs a program (simu86 help)\n"; return 2; }
+        if a.len < 3 { jerr << "simucli: trace needs a program (simucli help)\n"; return 2; }
         return x86_cli("trace", a, 2);
     }
     if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; m_boot = c == "boot"; at = 2; }
@@ -751,7 +758,7 @@ i64 main() {
     bool opened = false;
     if demo { opened = open_demo(); }
     else {
-        if at >= a.len { jerr << "simu86: which program? (simu86 help)\n"; return 2; }
+        if at >= a.len { jerr << "simucli: which program? (simucli help)\n"; return 2; }
         for i in at..a.len { m_args.push(a[i] + ""); }
         opened = open_program(a[at] + "");
     }
@@ -762,7 +769,7 @@ i64 main() {
     i64 limit = number_of(cfg("limit"), @ok);
     i64 why = Simu::run(limit);
     i64 code = Simu::exit_code();
-    if why == 2 { jerr << "simu86: the limit of " << limit << " instructions is reached\n"; code = 124; }
+    if why == 2 { jerr << "simucli: the limit of " << limit << " instructions is reached\n"; code = 124; }
     forget_built();
     if demo { jout << "[ended with the code " << code << ": " << Simu::count() << " instructions]\n"; }
     bool always = cfg("report") == "on";

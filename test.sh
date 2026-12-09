@@ -1,5 +1,5 @@
 #!/bin/sh
-# the tests of simu86 (needs jexcmp: JCMP=path; the ARM64 programs are built here and run inside simu86)
+# the tests of simucli (needs jexcmp: JCMP=path; the ARM64 programs are built here and run inside simucli)
 set -eu
 cd "$(dirname "$0")"
 export JCMP="${JCMP:-jexcmp}"
@@ -7,19 +7,19 @@ export JCMP="${JCMP:-jexcmp}"
 [ -n "${J2K_PATH:-}" ] || { [ -d "$HOME/Jcmp-libs/libs" ] && export J2K_PATH="$HOME/Jcmp-libs/libs"; } || true
 sh build.sh >/dev/null
 sh simu/test.sh                       # the engine alone
-S="$PWD/_out/simu86"
+S="$PWD/_out/simucli"
 E="$PWD/examples"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME="$T" TMPDIR="$T"
 cd "$T"
-bad() { echo "simu86 test: $1"; [ -f o ] && cat o; exit 1; }
+bad() { echo "simucli test: $1"; [ -f o ] && cat o; exit 1; }
 run() { "$S" "$@" > o 2>&1; }
 P() { printf "$1" | "$S" > o 2>&1 || true; }
 "$S" set compiler "$JCMP" > o || bad "set compiler"
-[ "$("$S" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "version differs from VERSION"
-"$S" help | grep -q "^Examples" && "$S" help | grep -q "simu86 demo" || bad "help has examples"
+[ "$("$S" version)" = "simucli $(cat "$OLDPWD/VERSION")" ] || bad "version differs from VERSION"
+"$S" help | grep -q "^Examples" && "$S" help | grep -q "simucli demo" || bad "help has examples"
 [ "$("$S" help | awk 'length($0) > 40' | wc -l | tr -d ' ')" = 0 ] || bad "a line of help is too long for a phone"
-"$S" map > o 2>&1; grep -q "0x09000000    serial port" o && grep -q "0x40000000    RAM" o && grep -q "0x0A000000    disk" o || bad "the memory map (simu86 map)"
+"$S" map > o 2>&1; grep -q "0x09000000    serial port" o && grep -q "0x40000000    RAM" o && grep -q "0x0A000000    disk" o || bad "the memory map (simucli map)"
 P '/set ram\n3\n/set cpu\narm64\n/exit\n'; grep -q "ram = 256" o && grep -q "cpu = arm64" o || bad "/set NAME: a list to choose from"
 P '/set ram\n\n/set ram 64\n/exit\n'; grep -q "1024 MB" o && grep -q "ram = 64" o || bad "/set NAME: an empty answer keeps the value"
 run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
@@ -38,7 +38,7 @@ first=$(grep -m1 -o '0x400000b0' o || true); [ -n "$first" ] || bad "the entry a
 P "/load $E/hello.jex\n/break 0x400000b0\n/step\n/reset\n/run\n/run\n/exit\n"; grep -q "ended with the code 0" o && grep -q "hello, machine" o || bad "run after a step"
 P "/load f.jex\n/run\n/regs\n/info\n/exit\n"; grep -q "stopped on a fault" o && grep -q "pc " o || bad "the prompt stays after a fault"
 P "/set ram 128\n/set ram 0\n/set cpu x86-64\n/set nothing 1\n/config\n/exit\n"; grep -q "ram = 128" o && grep -q "1 to 1024" o && grep -q "cpu = x86-64" o && grep -q "no setting nothing" o || bad "settings"
-grep -qx "ram 128" "$T/.config/simu86/config" || bad "the settings are saved"
+grep -qx "ram 128" "$T/.config/simucli/config" || bad "the settings are saved"
 P "/defaults\n/bogus\n/run\n/exit\n"; grep -q "unknown command bogus" o && grep -q "nothing is loaded" o || bad "defaults, unknown command, run without a program"
 printf 'not a program\n' > n.txt; rc=0; run n.txt || rc=$?; [ "$rc" = 2 ] || bad "a file that is no program"
 "$S" set compiler "$JCMP" > o || bad "set compiler again"
@@ -62,7 +62,7 @@ void kmain() { uart = 'K'; uart = '!'; uart = 10; exit_dev = 0; }
 K
 run "$T/k.jex" || bad "a raw kernel"; grep -qx "K!" o || bad "a raw kernel: output"
 "$JCMP" "$T/k.jex" -o "$T/k.elf" >/dev/null 2>&1 && run boot "$T/k.elf" && grep -qx "K!" o || bad "boot of a built kernel"
-ls "$T" | grep -q "simu86_prog_" && bad "a built program must be deleted"
+ls "$T" | grep -q "simucli_prog_" && bad "a built program must be deleted"
 # a kernel linked in the RAM of the machine (#target virt): after it writes far up in the RAM it must still run its own code
 cat > "$T/h.jex" <<'K'
 #target virt {
@@ -84,12 +84,12 @@ run boot "$T/h.elf" && grep -qx "OK" o || bad "a kernel in the RAM that writes f
 printf '#target virt {\n    entry 0x40000000;\n    ram 0x40100000 64M;\n    stack 64K;\n    console 0x09000000;\n    exit 0x09100000;\n}\nvoid main() { i64^ end = (i64^)0x44000000; end^ = 1; }\n' > "$T/p.jex"
 "$JCMP" "$T/p.jex" -o "$T/p.elf" >/dev/null 2>&1 || bad "build of p"; run boot "$T/p.elf" || true; grep -q "the RAM of the machine ends" o || bad "a write past the RAM says where it ends"
 # the install script: from a folder that stands for a release, with the checksum; a wrong checksum installs nothing
-R="$T/rel"; mkdir -p "$R"; cp "$S" "$R/simu86"; ( cd "$R" && sha256sum simu86 > SHA256SUMS )
-SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin" > o 2>&1 || bad "install.sh"; [ "$("$T/bin/simu86" version)" = "simu86 $(cat "$OLDPWD/VERSION")" ] || bad "the installed program"
-echo "0000000000000000000000000000000000000000000000000000000000000000  simu86" > "$R/SHA256SUMS"
-SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin2" > o 2>&1 && bad "a wrong checksum must be refused"; [ ! -e "$T/bin2/simu86" ] || bad "nothing may be installed"
+R="$T/rel"; mkdir -p "$R"; cp "$S" "$R/simucli"; ( cd "$R" && sha256sum simucli > SHA256SUMS )
+SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin" > o 2>&1 || bad "install.sh"; [ "$("$T/bin/simucli" version)" = "simucli $(cat "$OLDPWD/VERSION")" ] || bad "the installed program"
+echo "0000000000000000000000000000000000000000000000000000000000000000  simucli" > "$R/SHA256SUMS"
+SIMU86_BASE="file://$R" sh "$OLDPWD/install.sh" --dir "$T/bin2" > o 2>&1 && bad "a wrong checksum must be refused"; [ ! -e "$T/bin2/simucli" ] || bad "nothing may be installed"
 # the line editor on a real screen: moving the cursor must not take letters away
-command -v python3 >/dev/null 2>&1 && { python3 "$OLDPWD/linetest.py" "$S" "simu86>" || bad "the line editor"; }
+command -v python3 >/dev/null 2>&1 && { python3 "$OLDPWD/linetest.py" "$S" "simucli>" || bad "the line editor"; }
 # a Windows program (a PE file with an import table of kernel32): the Windows layer answers the calls
 if command -v python3 >/dev/null 2>&1; then
     python3 "$OLDPWD/tests/make_pe.py" "$T/w.exe" 'hello from a windows program\n' 42 || bad "make_pe"
@@ -101,4 +101,4 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 cd "$OLDPWD" 2>/dev/null || true
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
-echo "simu86 tests: ok"
+echo "simucli tests: ok"

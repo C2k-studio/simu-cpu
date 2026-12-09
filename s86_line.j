@@ -52,7 +52,7 @@ int ln_draw(String s, int at) {
     int to = at;
     while to < s.len && ln_span(s, from, ln_next(s, to)) <= room { to = ln_next(s, to); }
     String shown = s.slice(from, to);
-    jout << "\rsimu86> " << shown << "\x1b[J\r";
+    jout << "\rsimucli> " << shown << "\x1b[J\r";
     int right = 8 + ln_span(s, from, at);
     if right > 0 { jout << "\x1b[" << right << "C"; }
     Sys::write(1, null, 0);
@@ -131,7 +131,7 @@ int ln_byte() { char b[2]; i64 n = Sys::read(0, @b, 1); if n <= 0 { return -1; }
 String read_prompt_line() {
     ln_leave = false;
     if Sys::isatty(0) != 0 {                                    // not a terminal: plain lines
-        jout << "simu86> ";
+        jout << "simucli> ";
         String plain = read_text_line(false);
         if g_eof && plain.len == 0 { ln_leave = true; }
         return plain;
