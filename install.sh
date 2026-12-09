@@ -1,10 +1,10 @@
 #!/bin/sh
-# install.sh -- download simucli from the releases of github.com/C2k-studio/simulator, check its SHA-256 and put it in a folder.
-#   curl -fsSL https://raw.githubusercontent.com/C2k-studio/simulator/main/install.sh | sh
+# install.sh -- download simucli from the releases of github.com/C2k-studio/simu-cpu, check its SHA-256 and put it in a folder.
+#   curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu-cpu/main/install.sh | sh
 # Options (after `sh -s --`): --dir FOLDER (default: $PREFIX/bin on Termux and exshell, else ~/.local/bin), --version X.Y.Z (default: the latest)
 # SIMU86_BASE=URL downloads from another place (a mirror, or file:///folder).
 set -eu
-REPO="C2k-studio/simulator"
+REPO="C2k-studio/simu-cpu"
 DIR=""
 VERSION=""
 while [ $# -gt 0 ]; do

@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-* **Changed:** the repository is called `simulator` (the project); the program is still `simucli` and the engine folder is still `simu/`. The old addresses `github.com/C2k-studio/simu86` and `.../simucli` lead here.
+* **Changed:** the repository is called `simu-cpu` (the project; a name that people can find, `simulator` is the name of thousands of projects); the program is still `simucli` and the engine folder is still `simu/`. The old addresses `github.com/C2k-studio/simu86`, `.../simucli` and `.../simulator` lead here.
 
 ## 0.5.0 (2026-12-09)
 * **Added: `build-all.sh` and an ARM32 build.** One compiler makes `simucli` (ARM64), `simucli-linux-arm32` and `simucli-linux-x86_64` and checks each (`version`; ARM64 and ARM32 under qemu-user on an x86-64 PC). Seen: the ARM64 and the ARM32 builds boot the `pl011` and `gic` examples with the same output as the x86-64 build and as QEMU. `install.sh` picks `simucli-linux-arm32` on a 32-bit ARM Linux (not run on such a machine). Windows: `simucli-win10_11.exe` waits for the Windows target of the compiler.
