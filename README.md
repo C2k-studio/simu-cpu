@@ -1,10 +1,12 @@
-# simucli
+# simulator — `simucli`, a CPU simulator for ARM64, ARM32 and x86-64
+
+*Also known as simu86 (the old name). Keywords: CPU simulator, emulator, ARM64 / AArch64, ARM32, x86-64, bare metal, kernel and OS development, command line, Termux, Android, Windows PE, Jex.*
 
 > **Learn:** every lesson of the project is on one page, [the learn hub](https://github.com/C2k-studio/Jexcmp/blob/main/docs/LEARN_HUB.md) (one section for each part: the language, the machine and the kernel, the libraries, the tools and the app) · [ศูนย์สารบัญภาษาไทย](https://github.com/C2k-studio/Jexcmp/blob/main/docs/LEARN_HUB.th.md) · [the teaching map](https://github.com/C2k-studio/Jexcmp/blob/main/docs/learn/MAP.md)
 
 **Run a program on a simulated CPU and look inside.** simucli is a command line tool and its engine [**simu**](simu/README.md): step one instruction, read the registers
 and the memory, stop at an address, see in words what a program did, and boot a program on an **empty machine** with no operating system, which is
-the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio/Jexcmp). It runs on an ARM64 Linux system (a phone with Termux or exshell works).
+the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio/Jexcmp). It runs on an ARM64 Linux system (a phone with Termux or exshell works) and on Linux x86-64 (also WSL).
 
 | CPU | now | next |
 |---|---|---|
