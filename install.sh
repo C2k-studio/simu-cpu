@@ -19,7 +19,8 @@ done
 case "$(uname -s)-$(uname -m)" in
     Linux-aarch64|Linux-arm64) ASSET="simucli" ;;
     Linux-x86_64|Linux-amd64) ASSET="simucli-linux-x86_64" ;;
-    *) echo "install: simucli runs on Linux ARM64 and Linux x86-64 (this machine is $(uname -s) $(uname -m)); build it from the source (README)"; exit 1 ;;
+    Linux-armv7l|Linux-armv8l|Linux-armv7*) ASSET="simucli-linux-arm32" ;;
+    *) echo "install: simucli runs on Linux ARM64, ARM32 and x86-64 (this machine is $(uname -s) $(uname -m)); build it from the source (README)"; exit 1 ;;
 esac
 fetch() {   # fetch URL FILE
     case "$1" in file://*) cp "${1#file://}" "$2"; return ;; esac
