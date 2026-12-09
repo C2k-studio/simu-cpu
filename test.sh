@@ -25,6 +25,7 @@ P '/set ram\n\n/set ram 64\n/exit\n'; grep -q "1024 MB" o && grep -q "ram = 64" 
 run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
 printf '12 5\n' | "$S" "$E/get.jex" > o 2>&1 || true; grep -q "bye" o && [ "$(grep -c wellcome o)" = 4 ] || bad "Console::get reads the input line (examples/get.jex)"
 run "$E/uart.jex" || bad "uart"; grep -q "bytes to the hardware" o || bad "uart: output"
+run "$E/pl011.jex" || bad "pl011"; printf '00000300 00000012 00000000 00000020 00000000 \n0000000d 00000001 00000070 00000050 00000301 \n00000011 00000010 00000014 00000000 \n0000000d 000000f0 00000005 000000b1 \n00000000 00000020 \n' > want; cmp -s o want || bad "pl011: the registers differ from QEMU virt"
 run demo || bad "demo"; grep -q "= 55" o && grep -q "branch (if)" o || bad "demo: output and report"
 printf '#import <stdlib>\nfnv main() { String[] a = Env::args(); double d = 1.5; jout << a[1] << " " << d * 2.0 << "\\n"; }\n' > p.jex
 run p.jex word || bad "a Linux program"; grep -qx "word 3.000000" o || bad "a Linux program: arguments and floating point"

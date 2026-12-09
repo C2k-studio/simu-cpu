@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **Added (M1 of the machine plan): the PL011 serial port as QEMU `virt` has it:** the registers IBRD, FBRD, LCR_H, CR (0x300 after reset), IFLS (0x12), IMSC, RIS, MIS and the identification (PL011 r1p5, PrimeCell) keep or give their values; `examples/pl011.jex` prints them and the output is the same as on `qemu-system-aarch64 -M virt`. Not yet: the interrupt itself (needs the GIC, M2), the receive FIFO flags other than what exists.
+
 ## 0.5.0 (2026-12-09)
 * **Renamed: the tool is now `simucli`** (it will hold the x86 / x86-64 and the ARM64 / ARM32 machines in one tool). The command, the source file (`simucli.jex`), the messages, the help, the docs, the tests and `install.sh` use the new name. The GitHub repository keeps its name for now.
 * **Compatible:** the command `simu86` still works for a few releases (`install.sh` makes a link; it prints one line that the name changed, then does the same); the settings of `~/.config/simu86/config` are still read when the new folder has none (they are saved under `~/.config/simucli` at the next `/set`).

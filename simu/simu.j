@@ -54,6 +54,8 @@ i64 sm_mair;
 bool sm_aborted;                                   // a memory access raised an exception: step() goes on at the vector
 i64^ sm_tlb;                                       // 64 entries of 3: the page (| 1), the physical page, the attributes
 i64 sm_rx_byte;                                    // the UART: the next byte from the standard input (0x04 at the end of it)
+// PL011 registers that only keep a value (QEMU virt has them; the values after reset are QEMU's)
+i64 sm_pl_ibrd; i64 sm_pl_fbrd; i64 sm_pl_lcrh; i64 sm_pl_cr = 0x300; i64 sm_pl_ifls = 0x12; i64 sm_pl_imsc;
 bool sm_rx_have;
 i64 sm_rx_pending;                                  // a byte that was read after an ESC that was not a message of the app
 bool sm_rx_has_pending;
@@ -617,6 +619,25 @@ i64 sm_uart_ld(i64 addr) {
         }
         return 0x80;
     }
+    if off == 0x24 { return sm_pl_ibrd; }
+    if off == 0x28 { return sm_pl_fbrd; }
+    if off == 0x2c { return sm_pl_lcrh; }
+    if off == 0x30 { return sm_pl_cr; }
+    if off == 0x34 { return sm_pl_ifls; }
+    if off == 0x38 { return sm_pl_imsc; }
+    if off == 0x3c { return 0x20; }          // RIS: the transmit interrupt is raised (the transmitter is always empty)
+    if off == 0x40 { return sm_pl_imsc & 0x20; }                              // MIS = RIS and IMSC
+    if off >= 0xfe0 && off < 0x1000 {                                         // the identification: PL011 r1p5 (PrimeCell 0xB105F00D)
+        i64 k = (off - 0xfe0) / 4;
+        if k == 0 { return 0x11; }
+        if k == 1 { return 0x10; }
+        if k == 2 { return 0x14; }
+        if k == 3 { return 0x00; }
+        if k == 4 { return 0x0d; }
+        if k == 5 { return 0xf0; }
+        if k == 6 { return 0x05; }
+        return 0xb1;
+    }
     if off == 0 {                               // UARTDR: the byte
         i64 b = sm_rx_byte;
         sm_rx_have = false;
@@ -670,6 +691,16 @@ void sm_mmio_st(i64 addr, i64 v) {
         else if doff == 0x10 { sm_disk_addr = v; }
         else if doff == 0x18 { sm_disk_count = v; }
         else if doff == 0x00 { sm_disk_do(v); }
+        return;
+    }
+    if addr > 0x09000000 && addr < 0x09001000 {                          // the PL011 registers that keep a value
+        i64 uo = addr - 0x09000000;
+        if uo == 0x24 { sm_pl_ibrd = v & 0xffff; }
+        else if uo == 0x28 { sm_pl_fbrd = v & 0x3f; }
+        else if uo == 0x2c { sm_pl_lcrh = v & 0xff; }
+        else if uo == 0x30 { sm_pl_cr = v & 0xffff; }
+        else if uo == 0x34 { sm_pl_ifls = v & 0x3f; }
+        else if uo == 0x38 { sm_pl_imsc = v & 0x7ff; }
         return;
     }
     if addr == 0x09000000 {                     // UARTDR: a character to the screen
