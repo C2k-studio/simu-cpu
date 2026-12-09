@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **Changed:** the repository is called `simulator` (the project); the program is still `simucli` and the engine folder is still `simu/`. The old addresses `github.com/C2k-studio/simu86` and `.../simucli` lead here.
+
 ## 0.5.0 (2026-12-09)
 * **Added: `build-all.sh` and an ARM32 build.** One compiler makes `simucli` (ARM64), `simucli-linux-arm32` and `simucli-linux-x86_64` and checks each (`version`; ARM64 and ARM32 under qemu-user on an x86-64 PC). Seen: the ARM64 and the ARM32 builds boot the `pl011` and `gic` examples with the same output as the x86-64 build and as QEMU. `install.sh` picks `simucli-linux-arm32` on a 32-bit ARM Linux (not run on such a machine). Windows: `simucli-win10_11.exe` waits for the Windows target of the compiler.
 * **Added: simucli installs and runs on Linux x86-64 (also WSL).** `install.sh` takes `x86_64` / `amd64` (the release file is `simucli-linux-x86_64`), `release.sh` names the file by the machine of the build, and `test.sh` runs whole (45 / 0) on x86-64: it builds `simucli` with the compiler of the machine (x86-64 compiler: x86-64 program). It still runs ARM64 programs, and x86-64 Linux and Windows programs, as before. A release has to be built once on each machine (the lines go to one `SHA256SUMS`).
