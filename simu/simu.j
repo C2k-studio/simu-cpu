@@ -56,6 +56,10 @@ i64^ sm_tlb;                                       // 64 entries of 3: the page 
 i64 sm_rx_byte;                                    // the UART: the next byte from the standard input (0x04 at the end of it)
 // PL011 registers that only keep a value (QEMU virt has them; the values after reset are QEMU's)
 i64 sm_pl_ibrd; i64 sm_pl_fbrd; i64 sm_pl_lcrh; i64 sm_pl_cr = 0x300; i64 sm_pl_ifls = 0x12; i64 sm_pl_imsc;
+// GICv2 of QEMU virt (one core): the distributor at 0x08000000, the cpu interface at 0x08010000. Only the interrupts 0..31 are modelled;
+// the source is the virtual timer (INTID 27). While the distributor is off, the timer interrupt goes straight to the core as before.
+i64 sm_gicd_ctlr; i64 sm_gicc_ctlr; i64 sm_gicc_pmr; i64 sm_gicc_bpr; i64 sm_gic_enable; i64 sm_gic_active; i64 sm_gic_pend;
+i64 sm_gic_prio[32];
 bool sm_rx_have;
 i64 sm_rx_pending;                                  // a byte that was read after an ESC that was not a message of the app
 bool sm_rx_has_pending;
@@ -561,7 +565,75 @@ void sm_host_poll() {
     }
 }
 
+bool sm_gic_line27() { return sm_timer_due(); }                          // the virtual timer: a level, high while enabled, not masked and met
+// the interrupt that the cpu interface would give now: 27, or 1023 (nothing)
+i64 sm_gic_best() {
+    if (sm_gicd_ctlr & 1) == 0 || (sm_gicc_ctlr & 1) == 0 { return 1023; }
+    if ((sm_gic_enable >> 27) & 1) == 0 || ((sm_gic_active >> 27) & 1) == 1 { return 1023; }
+    if !sm_gic_line27() && ((sm_gic_pend >> 27) & 1) == 0 { return 1023; }
+    if sm_gic_prio[27] >= (sm_gicc_pmr & 255) { return 1023; }
+    return 27;
+}
+i64 sm_gic_ld(i64 addr) {
+    i64 o = addr - 0x08000000;
+    if o >= 0x10000 {
+        i64 c = o - 0x10000;
+        if c == 0x00 { return sm_gicc_ctlr; }
+        if c == 0x04 { return sm_gicc_pmr; }
+        if c == 0x08 { return sm_gicc_bpr; }
+        if c == 0x0c || c == 0x18 {                                  // IAR (acknowledges) and HPPIR (only looks)
+            i64 b = sm_gic_best();
+            if b == 27 && c == 0x0c { sm_gic_active = sm_gic_active | (1 << 27); sm_gic_pend = sm_gic_pend & ~(1 << 27); }
+            return b;
+        }
+        if c == 0x14 { if ((sm_gic_active >> 27) & 1) == 1 { return sm_gic_prio[27] & 0xf8; } return 0xff; }   // RPR
+        if c == 0xfc { return 0x0202043b; }
+        return 0;
+    }
+    if o == 0x000 { return sm_gicd_ctlr; }
+    if o == 0x004 { return 0x8; }                                    // TYPER: 288 interrupts, one core
+    if o == 0x008 { return 0x43b; }                                  // IIDR
+    if o >= 0x100 && o < 0x104 { return sm_gic_enable; }             // ISENABLER0
+    if o >= 0x180 && o < 0x184 { return sm_gic_enable; }             // ICENABLER0
+    if o >= 0x200 && o < 0x204 { i64 p = sm_gic_pend; if sm_gic_line27() { p = p | (1 << 27); } return p; }
+    if o >= 0x280 && o < 0x284 { i64 p = sm_gic_pend; if sm_gic_line27() { p = p | (1 << 27); } return p; }
+    if o >= 0x300 && o < 0x304 { return sm_gic_active; }
+    if o >= 0x380 && o < 0x384 { return sm_gic_active; }
+    if o >= 0x400 && o < 0x420 { i64 k = (o - 0x400); return sm_gic_prio[k] | (sm_gic_prio[k + 1] << 8) | (sm_gic_prio[k + 2] << 16) | (sm_gic_prio[k + 3] << 24); }
+    if o >= 0x800 && o < 0x820 { return 0x01010101; }                // ITARGETSR of the interrupts 0..31: the one core
+    if o >= 0xfe0 && o < 0x1000 {
+        i64 k = (o - 0xfe0) / 4;
+        if k == 0 { return 0x90; }
+        if k == 1 { return 0xb4; }
+        if k == 2 { return 0x2b; }
+        if k == 3 { return 0x00; }
+        if k == 4 { return 0x0d; }
+        if k == 5 { return 0xf0; }
+        if k == 6 { return 0x05; }
+        return 0xb1;
+    }
+    return 0;
+}
+void sm_gic_st(i64 addr, i64 v) {
+    i64 o = addr - 0x08000000;
+    if o >= 0x10000 {
+        i64 c = o - 0x10000;
+        if c == 0x00 { sm_gicc_ctlr = v & 1; }
+        else if c == 0x04 { sm_gicc_pmr = v & 255; }
+        else if c == 0x08 { sm_gicc_bpr = v & 7; }
+        else if c == 0x10 { if (v & 1023) == 27 { sm_gic_active = sm_gic_active & ~(1 << 27); } }       // EOIR
+        return;
+    }
+    if o == 0x000 { sm_gicd_ctlr = v & 1; }
+    else if o >= 0x100 && o < 0x104 { sm_gic_enable = sm_gic_enable | (v & 4294967295); }
+    else if o >= 0x180 && o < 0x184 { sm_gic_enable = sm_gic_enable & ~(v & 4294967295); }
+    else if o >= 0x200 && o < 0x204 { sm_gic_pend = sm_gic_pend | (v & 4294967295); }
+    else if o >= 0x280 && o < 0x284 { sm_gic_pend = sm_gic_pend & ~(v & 4294967295); }
+    else if o >= 0x400 && o < 0x420 { i64 k = o - 0x400; sm_gic_prio[k] = v & 255; sm_gic_prio[k + 1] = (v >> 8) & 255; sm_gic_prio[k + 2] = (v >> 16) & 255; sm_gic_prio[k + 3] = (v >> 24) & 255; }
+}
+
 i64 sm_uart_ld(i64 addr) {
+    if addr < 0x09000000 { return sm_gic_ld(addr); }
     if addr >= 0x0E000000 { return 1; }                           // the accelerator is there (the register 0 reads 1)
     if addr >= 0x0D000000 {
         i64 hoff = addr - 0x0D000000;
@@ -647,6 +719,7 @@ i64 sm_uart_ld(i64 addr) {
 }
 
 void sm_mmio_st(i64 addr, i64 v) {
+    if addr < 0x09000000 { sm_gic_st(addr, v); return; }
     if addr >= 0x0E000000 {
         i64 goff = addr - 0x0E000000;
         if goff == 0x80 { sm_gpu_exec(); }
@@ -716,7 +789,7 @@ void sm_mmio_st(i64 addr, i64 v) {
 
 i64 sm_ld(i64 addr, i64 size) {
     if sm_mmu_on() { addr = sm_xlate(addr, 0); if addr < 0 { return 0; } }
-    if sm_sysmode && addr >= 0x09000000 && addr < 0x0E001000 { return sm_uart_ld(addr); }
+    if sm_sysmode && addr >= 0x08000000 && addr < 0x0E001000 { return sm_uart_ld(addr); }
     i64 h = sm_host_of(addr, size);
     if h == 0 { h = sm_fault(addr, "read"); }
     if size == 8 { i64^ p = (i64^)h; return p[0]; }
@@ -728,7 +801,7 @@ i64 sm_ld(i64 addr, i64 size) {
 
 void sm_st(i64 addr, i64 size, i64 v) {
     if sm_mmu_on() { addr = sm_xlate(addr, 1); if addr < 0 { return; } }
-    if sm_sysmode && addr >= 0x09000000 && addr < 0x0E001000 { sm_mmio_st(addr, v); return; }
+    if sm_sysmode && addr >= 0x08000000 && addr < 0x0E001000 { sm_mmio_st(addr, v); return; }
     i64 h = sm_host_of(addr, size);
     if h == 0 { h = sm_fault(addr, "write"); }
     if size == 8 { i64^ p = (i64^)h; p[0] = v; return; }
@@ -1194,7 +1267,8 @@ bool sm_timer_due() { return (sm_timer_ctl & 3) == 1 && sm_icount >= sm_timer_cm
 
 bool sm_check_irq() {
     if (sm_daif & 0x80) != 0 { return false; }
-    if !sm_timer_due() { return false; }
+    if (sm_gicd_ctlr & 1) == 1 { if sm_gic_best() != 27 { return false; } }       // the distributor is on: the interrupt goes through it
+    else if !sm_timer_due() { return false; }
     sm_take_exception(1, 0, 0, sm_pc, 0);             // the return address is the instruction that did not run
     return true;
 }
@@ -2229,7 +2303,7 @@ void sm_clear() {
     sm_pc = 0; sm_next_pc = 0; sm_sp = 0; sm_fn = 0; sm_fz = 0; sm_fc = 0; sm_fv = 0;
     sm_done = 0; sm_exit_code = 0; sm_icount = 0; sm_tpidr = 0; sm_excl_addr = 0;
     sm_sysmode = false; sm_el = 0; sm_sp_el0 = 0; sm_sp_el1 = 0; sm_vbar = 0; sm_elr = 0; sm_spsr = 0; sm_esr = 0; sm_far = 0; sm_sctlr = 0; sm_tpidr_el1 = 0; sm_daif = 0;
-    sm_timer_ctl = 0; sm_timer_cmp = 0; sm_ttbr0 = 0; sm_ttbr1 = 0; sm_tcr = 0; sm_mair = 0; sm_aborted = false; sm_rx_have = false; sm_rx_has_pending = false;
+    sm_gicd_ctlr = 0; sm_gicc_ctlr = 0; sm_gicc_pmr = 0; sm_gicc_bpr = 0; sm_gic_enable = 0; sm_gic_active = 0; sm_gic_pend = 0; sm_timer_ctl = 0; sm_timer_cmp = 0; sm_ttbr0 = 0; sm_ttbr1 = 0; sm_tcr = 0; sm_mair = 0; sm_aborted = false; sm_rx_have = false; sm_rx_has_pending = false;
     sm_fb_addr = 0; sm_fb_flushes = 0; sm_disk_fd = 0 - 1; sm_disk_sectors = 0; sm_kshift = 0; sm_max_steps = 0;
     sm_s86_broke = false;
     for i in 0..20 { sm_skinds[i] = 0; }

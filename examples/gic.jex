@@ -1,0 +1,91 @@
+#target virt { entry 0x40000000; ram 0x40100000 1M; stack 64K; console 0x09000000; exit 0x09100000; }
+#start kernel_main
+#import <os>
+
+// M2: GICv2 and the virtual timer interrupt (INTID 27): the same kernel on QEMU virt and on simucli.
+// Output: GICD_IIDR, GICD_PIDR2, IAR before the timer is on (1023 = nothing), the INTID that the handler got, IAR after the end.
+
+naked void setup() {
+    asm {
+        adr x0, vec
+        msr vbar_el1, x0
+        ret
+        .align 2048
+    vec:
+        b bad
+        .align 128
+        b bad
+        .align 128
+        b bad
+        .align 128
+        b bad
+        .align 128
+        b bad
+        .align 128
+        b irq                   // current EL, SP_ELx, IRQ: VBAR + 0x280
+        .align 128
+    bad:
+        b bad
+    irq:
+        mov x9, 0x08010000
+        ldrsw x0, [x9, #12]             // GICC_IAR: the INTID, and it is taken
+        mov x10, 0x40180000
+        str x0, [x10]
+        mrs x1, cntv_ctl_el0
+        mov x1, #2                    // IMASK: the timer line goes low
+        msr cntv_ctl_el0, x1
+        strw x0, [x9, #16]             // GICC_EOIR
+        eret
+    }
+}
+
+
+naked i64 reg(i64 addr) {
+    asm {
+        ldrsw x0, [x0, #0]
+        ret
+    }
+}
+naked void wreg(i64 addr, i64 v) {
+    asm {
+        strw x1, [x0, #0]
+        ret
+    }
+}
+naked void timer(i64 tval) {
+    asm {
+        msr cntv_tval_el0, x0
+        mov x1, #1
+        msr cntv_ctl_el0, x1
+        ret
+    }
+}
+naked void irq_on() {
+    asm {
+        msr daifclr, #2
+        ret
+    }
+}
+naked void wait() {
+    asm {
+        wfi
+        ret
+    }
+}
+
+fnv kernel_main() {
+    setup();
+    Console::hex(reg(0x08000008)); Console::put(' ');
+    Console::hex(reg(0x08000FE8)); Console::put(' ');
+    Console::hex(reg(0x08000004)); Console::put(' ');
+    Console::hex(reg(0x08010000)); Console::put(' ');
+    wreg(0x08000000, 1);               // GICD_CTLR on
+    wreg(0x08010000, 1);               // GICC_CTLR on
+    wreg(0x08010004, 0xFF);            // GICC_PMR
+    wreg(0x08000100, 1 << 27);         // GICD_ISENABLER0: INTID 27
+    Console::hex(reg(0x0801000C)); Console::put(' ');
+    timer(2000);
+    irq_on();
+    wait();
+    Console::hex(reg(0x40180000)); Console::put(' '); Console::hex(reg(0x0801000C)); Console::put(10);
+}

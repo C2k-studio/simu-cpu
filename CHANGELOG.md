@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+* **Added (M2): GICv2 as QEMU `virt` has it** (one core, at 0x08000000 distributor and 0x08010000 cpu interface): enable, priority, mask, IAR / EOIR for the virtual timer (INTID 27); TYPER, IIDR and the id registers read as on QEMU. While the distributor is off, the timer interrupt goes straight to the core as before (the old programs are not changed). `examples/gic.jex` (a kernel with a vector table, `wfi`, the handler reads IAR) prints the same line on `qemu-system-aarch64 -M virt` and on simucli. Not yet: other interrupt sources, SGIs, several cores, the priority drop and the binary point rules, level/edge configuration.
 * **Added (M1 of the machine plan): the PL011 serial port as QEMU `virt` has it:** the registers IBRD, FBRD, LCR_H, CR (0x300 after reset), IFLS (0x12), IMSC, RIS, MIS and the identification (PL011 r1p5, PrimeCell) keep or give their values; `examples/pl011.jex` prints them and the output is the same as on `qemu-system-aarch64 -M virt`. Not yet: the interrupt itself (needs the GIC, M2), the receive FIFO flags other than what exists.
 
 ## 0.5.0 (2026-12-09)
