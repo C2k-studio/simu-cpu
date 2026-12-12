@@ -382,6 +382,36 @@ i64 x86_cli(String cmd, String[] a, i64 at) {
     return (int)code;
 }
 
+// a PE file that the Windows layer does not run (another CPU, a UEFI program), and a Linux kernel Image: say what it is
+i64 pe_other(String f) {
+    if f.len < 64 { return 0; }
+    if f.len >= 64 && f[56] == 'A' && f[57] == 'R' && f[58] == 'M' && (f[59] & 255) == 0x64 && !(f[0] == 'M' && f[1] == 'Z') {
+        jout << "  cpu       arm64 (AArch64)\n  type      Linux kernel (Image)\n  can run   no (simucli does not boot Linux yet)\n";
+        return 1;
+    }
+    if f[0] != 'M' || f[1] != 'Z' { return 0; }
+    i64 pe = win_u32(f, 0x3c);
+    if pe < 0 || pe + 96 > f.len || f[pe] != 'P' || f[pe + 1] != 'E' || f[pe + 2] != 0 || f[pe + 3] != 0 { return 0; }
+    i64 machine = win_u16(f, pe + 4);
+    i64 sub = win_u16(f, pe + 24 + 68);
+    bool efi = sub >= 10 && sub <= 13;
+    if machine == 0x8664 && !efi && win_is_pe64(f) { return 0; }       // run by the Windows layer
+    String cpu = "unknown";
+    if machine == 0x8664 { cpu = "x86-64"; }
+    if machine == 0xaa64 { cpu = "arm64 (AArch64)"; }
+    if machine == 0x14c { cpu = "i386"; }
+    if machine == 0x1c4 { cpu = "arm32"; }
+    String kind = "program (PE)";
+    if sub == 2 { kind = "Windows window program (PE)"; }
+    if sub == 3 { kind = "Windows console program (PE)"; }
+    if efi { kind = "UEFI program (PE)"; }
+    if f.len >= 60 && f[56] == 'A' && f[57] == 'R' && f[58] == 'M' && (f[59] & 255) == 0x64 { kind = "Linux kernel with a UEFI stub (PE)"; }
+    jout << "  cpu       " << cpu << "\n  type      " << kind << "\n  can run   no (";
+    if efi { jout << "simucli has no UEFI yet"; } else { jout << "simucli runs Windows programs for x86-64 only"; }
+    jout << ")\n";
+    return 1;
+}
+
 // simucli info PROG: what the file is and which of the CPUs can run it
 i64 elf_info(String path) {
     if !Fs::exists(path) { jerr << "simucli: " << path << " is not there\n"; return 2; }
@@ -389,6 +419,7 @@ i64 elf_info(String path) {
     if rr.is_err() { jerr << "simucli: cannot read " << path << "\n"; return 2; }
     String f = rr.unwrap();
     jout << path << "\n  size      " << f.len << " bytes\n";
+    if pe_other(f) == 1 { return 0; }
     if win_is_pe64(f) {                                       // a Windows program: the Windows layer runs it
         i64 pe = win_u32(f, 0x3c);
         jout << "  cpu       x86-64\n  bits      64\n  type      Windows program (PE), run by the Windows layer of simucli\n";
