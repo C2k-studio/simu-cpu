@@ -132,6 +132,25 @@ void cfg_save() {
     if w.is_err() { jerr << "simucli: the settings cannot be saved in " << cfg_dir() << "\n"; }
 }
 
+// the lines typed before (the last 200), kept for the next time
+void history_load() {
+    Result<String, Error> r = Fs::read_text(cfg_dir() + "/history");
+    if r.is_err() { return; }
+    String all = r.take();
+    String[] lines = all.split("\n");
+    for i in 0..lines.len { if lines[i].len > 0 { ln_history.push(lines[i] + ""); } }
+}
+
+void history_save() {
+    int first = 0;
+    if ln_history.len > 200 { first = ln_history.len - 200; }
+    String t = "";
+    for i in first..ln_history.len { t = t + ln_history[i] + "\n"; }
+    Dir::make_all(cfg_dir());
+    Result<i64, Error> w = Fs::write_text(cfg_dir() + "/history", t + "");
+    if w.is_err() { }
+}
+
 void cfg_show() {
     jout << "settings (" << cfg_dir() << "/config):\n";
     for i in 0..set_name.len {
@@ -743,11 +762,14 @@ i64 main() {
     String[] a = Env::args();
     if a.len < 2 {                                                 // the prompt
         ln_history = arr(32);
+        bool keep = Sys::isatty(0) == 0;                     // 0: a terminal
+        if keep { history_load(); }
         if Sys::isatty(0) == 0 { jout << "simucli " << s86_version() << "  (type / for the commands, /demo to try)\n"; }
         while true {
             String line = read_prompt_line();
             if ln_leave && line.len == 0 { break; }
             if ln_leave && Sys::isatty(0) == 0 { break; }
+            if keep && line.len > 0 { history_save(); }
             bool more = command(line + "");
             flush_out();
             if !more { break; }

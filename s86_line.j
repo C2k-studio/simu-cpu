@@ -78,6 +78,7 @@ String[] ln_match(String s) {
     String[] m = arr(24);
     if s.len == 0 || s[0] != '/' { return m; }
     if s.find(" ") >= 0 {
+        ln_files(m, s);
         ln_values(m, s, "/target ", "auto=the file tells,virt=empty ARM64 machine,arm64=Linux ARM64 program,x86-64=x86-64 program,arm32=not supported yet");
         ln_values(m, s, "/ram ", "64=MB,128=MB,256=MB,512=MB,1024=MB");
         ln_values(m, s, "/set ", "target=which machine,ram=MB,cpu=CPU of the program,limit=instructions,regs=changed | all,base=hex | dec,color=on | off,report=on | off,compiler=for .jex files");
@@ -95,6 +96,36 @@ String ln_name_of(String entry) {
     String nm = entry.slice(0, bar);
     if nm.ends_with("+") { nm = nm.slice(0, nm.len - 1); }
     return nm;
+}
+
+// `/load pro` and Tab: the files and folders that begin with what is typed (folders end with /)
+void ln_files(String[] m, String s) {
+    int sp = s.find(" ");
+    String cmd = s.slice(0, sp);
+    if cmd != "/load" && cmd != "/boot" && cmd != "/dir" && cmd != "/ls" && cmd != "/cd" { return; }
+    String typed = s.slice(sp + 1, s.len);
+    if typed.find(" ") >= 0 { return; }                      // the arguments of a program are not completed
+    int cut = 0;
+    for i in 0..typed.len { if typed[i] == '/' { cut = i + 1; } }
+    String folder = typed.slice(0, cut);
+    String start = typed.slice(cut, typed.len);
+    String where = ".";
+    if cut > 0 { where = real_path(folder + ""); }
+    Result<String[], Error> r = Dir::list(where + "");
+    if r.is_err() { return; }
+    String[] names = r.take();
+    bool only_folders = cmd == "/cd";
+    for pass in 0..2 {                                        // folders first
+        for i in 0..names.len {
+            String n = names[i] + "";
+            if !n.starts_with(start) { continue; }
+            if n.starts_with(".") && !start.starts_with(".") { continue; }
+            bool is_folder = Dir::exists(where + "/" + n);
+            if is_folder != (pass == 0) || (only_folders && !is_folder) { continue; }
+            if is_folder { m.push(cmd + " " + folder + n + "/|folder"); }
+            else if cmd == "/load" || cmd == "/boot" { m.push(cmd + " " + folder + n + "|file"); }
+        }
+    }
 }
 
 // the list (at most 6 rows) ABOVE the prompt row, then the prompt row with the part of the line round the cursor
@@ -156,6 +187,7 @@ String read_prompt_line() {
     int pick = ln_history.len;
     bool warned = false;
     int sel = 0;
+    bool moved = false;                                         // an arrow chose a row of the list: Enter takes it
     ln_rows = 0;
     ln_draw(s, at, ln_match(s), 0);
     while true {
@@ -181,6 +213,7 @@ String read_prompt_line() {
             for q in 0..menu.len { if ln_name_of(menu[q] + "") == s { whole = true; } }
             // a value that was typed (`/ram 100`) is sent as it is; Tab takes the one from the list
             bool typed_value = s.find(" ") >= 0 && !s.ends_with(" ");
+            if moved { whole = false; typed_value = false; }
             if menu.len > 0 && !whole && !typed_value {
                 String chosen = menu[sel] + "";
                 s = ln_name_of(chosen);
@@ -201,6 +234,13 @@ String read_prompt_line() {
             ln_draw(s, at, ln_match(s), 0);
             continue;
         }
+        if c == 23 {                                             // Ctrl-W: the word left of the cursor
+            int p = at;
+            while p > 0 && (s[p - 1] == ' ' || s[p - 1] == '/') { p -= 1; }
+            while p > 0 && s[p - 1] != ' ' && s[p - 1] != '/' { p -= 1; }
+            String cut = s.slice(0, p); String rest = s.slice(at, s.len); s = cut + rest; at = p;
+        } else if c == 11 { s = s.slice(0, at); }                // Ctrl-K: to the end
+        else if c == 12 { jout << "\x1b[2J\x1b[H"; ln_rows = 0; }   // Ctrl-L: a clean screen
         if c == 4 { if s.len == 0 { ln_leave = true; break; } continue; }
         if c == 127 || c == 8 {
             if at > 0 { int p = ln_prev(s, at); String cut = s.slice(0, p); String rest = s.slice(at, s.len); s = cut + rest; at = p; }
@@ -219,6 +259,7 @@ String read_prompt_line() {
                 else if k == 'F' || (k == '~' && (num == 4 || num == 8)) { at = s.len; }
                 else if k == '~' && num == 3 { if at < s.len { int q = ln_next(s, at); String cut = s.slice(0, at); String rest = s.slice(q, s.len); s = cut + rest; } }
                 else if (k == 'A' || k == 'B') && menu.len > 1 {
+                    moved = true;
                     if k == 'A' { sel -= 1; if sel < 0 { sel = menu.len - 1; } } else { sel += 1; if sel >= menu.len { sel = 0; } }
                 }
                 else if k == 'A' || k == 'B' {
@@ -238,7 +279,7 @@ String read_prompt_line() {
             s = left + one + right;
             at += one.len;
         }
-        if s != prev_s { sel = 0; }
+        if s != prev_s { sel = 0; moved = false; }
         String[] shown_menu = ln_match(s);
         if sel >= shown_menu.len { sel = 0; }
         ln_draw(s, at, shown_menu, sel);
@@ -247,6 +288,7 @@ String read_prompt_line() {
     ln_draw(s, s.len, none, 0);                   // the whole line stays on the screen; the list above it goes
     ln_raw(@old, false);
     jout << nl;
-    if s.len > 0 && !ln_leave { ln_history.push(s + ""); }
+    bool again = ln_history.len > 0 && ln_history[ln_history.len - 1] == s;
+    if s.len > 0 && !ln_leave && !again { ln_history.push(s + ""); }
     return s;
 }
