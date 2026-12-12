@@ -129,6 +129,21 @@ i64 win_load(String path, String f) {
     return 1;
 }
 
+// functions that only have to answer: yes (1), or nothing (0)
+bool win_one(String fn) {
+    if win_same(fn, "SetThreadStackGuarantee") { return true; }
+    if win_same(fn, "AddVectoredExceptionHandler") { return true; }
+    if win_same(fn, "SetConsoleOutputCP") { return true; }
+    if win_same(fn, "SetConsoleMode") { return true; }
+    if win_same(fn, "CloseHandle") { return true; }
+    return false;
+}
+bool win_zero(String fn) {
+    if win_same(fn, "GetConsoleMode") { return true; }
+    if win_same(fn, "GetEnvironmentVariableW") { return true; }
+    return false;
+}
+
 // the program called a function through the import table: answer it, then return to the caller (the way of `ret`)
 void win_call() {
     i64 k = (x86_rip - win_hook()) / 16;
@@ -182,7 +197,19 @@ void win_call() {
         i64 len = (a2 + 4095) & ~4095;
         if len <= 0 || x86_mmap_next + len > x86_gsize - 0x1000000 { ret = 0; }
         else { ret = x86_mmap_next; x86_mmap_next += len; }
-    } else if win_same(fn, "VirtualFree") { ret = 1; } else {
+    } else if win_same(fn, "VirtualFree") { ret = 1; }
+    else if win_one(fn) { ret = 1; }                              // the start of a program of jexcmp: nothing to set up here
+    else if win_zero(fn) { ret = 0; }
+    else if win_same(fn, "GetEnvironmentStringsW") {                // no variables: two zeros
+        i64 at = x86_mmap_next; x86_mmap_next += 4096;
+        x86_wr(at, 4, 0);
+        ret = at;
+    }
+    else if win_same(fn, "GetCommandLineW") {                      // the name of the program only (UTF-16), in a page of its own
+        i64 at = x86_mmap_next; x86_mmap_next += 4096;
+        x86_wr(at, 2, 'a'); x86_wr(at + 2, 2, 0);
+        ret = at;
+    } else {
         jerr << "simucli: the program calls " << name << ": not provided yet (simucli answers ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
         x86_running = 0; x86_exit_code = 127; return;
     }

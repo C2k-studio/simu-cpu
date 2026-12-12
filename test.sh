@@ -104,6 +104,7 @@ if command -v python3 >/dev/null 2>&1; then
     "$S" run "$T/w.exe" > /dev/null 2>&1 || [ $? -eq 42 ] || bad "a windows program: exit code"
     python3 "$OLDPWD/tests/make_pe.py" "$T/w0.exe" 'ok\n' 0 && "$S" run "$T/w0.exe" > o 2>&1 && grep -qx "ok" o || bad "a windows program that ends with 0"
     "$S" info "$T/w.exe" > o 2>&1; grep -q "x86-64" o || bad "info of a windows program"
+    printf '#import <stdlib>\nfn main() { jout << "hi " << 6*7 << "\\n"; return 3; }\n' > h.jex; rc=0; "$JCMP" -target win64 h.jex -o h.exe && { "$S" run h.exe > o 2>&1 || rc=$?; }; [ $rc = 3 ] && grep -q "hi 42" o || bad "a program of jexcmp for Windows runs"
 fi
 cd "$OLDPWD" 2>/dev/null || true
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
