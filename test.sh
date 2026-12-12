@@ -110,5 +110,10 @@ if command -v python3 >/dev/null 2>&1; then
     "$JCMP" -target win64 "$OLDPWD/tests/win_dirs.jex" -o d.exe && "$S" run d.exe > o 2>&1; grep -qx "slept dir exists 3 removed" o || bad "time and folders of a program for Windows"
 fi
 cd "$OLDPWD" 2>/dev/null || true
+# --root: the program sees the folder as /
+if [ "$(uname -m)" = x86_64 ]; then
+    mkdir -p "$T/r/etc" "$T/r/bin"; echo inside-the-root > "$T/r/etc/os-release"
+    "$JCMP" -target x64 "$(dirname "$0")/tests/root.jex" -o "$T/r/bin/t" && "$S" run --root "$T/r" /bin/t > "$T/o" 2>/dev/null; grep -qx "inside-the-root" "$T/o" && grep -qx "list=os-release" "$T/o" && grep -qx "up=false etc=true" "$T/o" || { echo "simucli test: --root"; exit 1; }
+fi
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
 echo "simucli tests: ok"

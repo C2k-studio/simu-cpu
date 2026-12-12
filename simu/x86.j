@@ -24,6 +24,9 @@ i64 x86_ilimit;
 i64 x86_want_count;
 i64 x86_ops[512];                   // how many times each opcode ran (0..255, and 256 + the second byte of 0F xx)
 i64 x86_trace;
+bool x86_rooted;
+String x86_root;                      // --root DIR: the program sees DIR as "/" ("" : the whole machine). It is not a sandbox: a link can lead out.
+char x86_hbuf[8192];
 bool x86_pass_env;                   // the variables of this machine go to the program (--no-env: none)
 i64 x86_xl[16];                      // the registers xmm0..xmm15: the low and the high 64 bits
 i64 x86_xh[16];
@@ -263,6 +266,38 @@ void x86_udiv128(i64 hi, i64 lo, i64 d) {
 // ---------- the system calls (Linux x86_64)
 i64 x86_guest_string_len(i64 a) { i64 n = 0; while x86_rd8(a + n) != 0 && x86_running == 1 { n += 1; } return n; }
 
+// the path of the guest (at p) as the path of this machine. With a root, an absolute path is taken below it; ".." never goes above "/".
+i64 x86_hpath(i64 p) {
+    i64 own = (i64)(x86_gm + p);
+    if !x86_rooted { return own; }
+    if x86_gm[p] != '/' { return own; }
+    i64 n = x86_root.len;
+    if n > 4000 { return own; }
+    for i = 0 < n; i++ { x86_hbuf[i] = x86_root[i]; }
+    i64 base = n;
+    i64 i = p;
+    while i < x86_gsize && x86_gm[i] != 0 && n < 8000 {
+        while x86_gm[i] == '/' { i += 1; }
+        if x86_gm[i] == 0 { break; }
+        i64 len = 0;
+        while i + len < x86_gsize && x86_gm[i + len] != 0 && x86_gm[i + len] != '/' { len += 1; }
+        bool one = len == 1 && x86_gm[i] == '.';
+        bool two = len == 2 && x86_gm[i] == '.' && x86_gm[i + 1] == '.';
+        if two {
+            while n > base && x86_hbuf[n - 1] != '/' { n -= 1; }
+            if n > base { n -= 1; }
+        } else if !one {
+            if n + len + 2 >= 8000 { break; }
+            x86_hbuf[n] = '/'; n += 1;
+            for k = 0 < len; k++ { x86_hbuf[n] = x86_gm[i + k]; n += 1; }
+        }
+        i += len;
+    }
+    if n == base { x86_hbuf[n] = '/'; n += 1; }
+    x86_hbuf[n] = 0;
+    return (i64)@x86_hbuf;
+}
+
 i64 x86_do_syscall() {
     i64 nr = x86_r[0];
     i64 a1 = x86_r[7]; i64 a2 = x86_r[6]; i64 a3 = x86_r[2]; i64 a4 = x86_r[10];
@@ -340,43 +375,68 @@ i64 x86_do_syscall() {
         i64 nf = fl & ~(0x10000 | 0x20000 | 0x4000 | 0x8000);
         if (fl & 0x10000) != 0 { nf = nf | 0x4000; }
         if (fl & 0x20000) != 0 { nf = nf | 0x8000; }
-        fl = nf;
+        if STAT_MODE_AT != 24 { fl = nf; }                          // on an x86-64 machine the flags are already right
 
         i64 dirfd = FD_HERE;
         if nr == 257 && a1 != FD_HERE { dirfd = a1; }
-        return Sys::call(SYS_OPEN, dirfd, (i64)(x86_gm + pathp), fl, mode, 0, 0);
+        return Sys::call(SYS_OPEN, dirfd, x86_hpath(pathp), fl, mode, 0, 0);
     }
     if nr == 3 { if a1 <= 2 { return 0; } return Sys::close(a1); }          // close (the three standard ones stay open)
     if nr == 8 { return Sys::call(SYS_LSEEK, a1, a2, a3, 0, 0, 0); }                                  // lseek
     if nr == 17 { if a2 <= 0 || a2 + a3 > x86_gsize { return -14; } return Sys::read_at(a1, (x86_gm + a2), a3, a4); }   // pread64
+    if nr == 217 {                                                                               // getdents64 (the number 61 of ARM64)
+        if a2 <= 0 || a3 < 0 || a2 + a3 > x86_gsize { return -14; }
+        return Sys::getdents(a1, (x86_gm + a2), a3);
+    }
+    if nr == 13 || nr == 14 { return 0; }                        // rt_sigaction, rt_sigprocmask: there are no signals here
+    if nr == 21 || nr == 269 {                                   // access, faccessat: can the file be seen
+        i64 pp = a2; i64 dfd = -100;
+        if nr == 21 { pp = a1; } else if a1 != FD_HERE { dfd = a1; }
+        if pp <= 0 || pp >= x86_gsize { return -14; }
+        char st[160];
+        i64 r = Sys::call(SYS_STAT, dfd, x86_hpath(pp), (i64)@st, 0, 0, 0);
+        if r < 0 { return r; }
+        return 0;
+    }
     if nr == 72 { return 0; }                                                                    // fcntl: nothing to change
     if nr == 79 {                                                                                // getcwd
         if a1 <= 0 || a1 + a2 > x86_gsize { return -14; }
         i64 gr = Sys::call(SYS_GETCWD, (i64)(x86_gm + a1), a2, 0, 0, 0, 0);
         if gr < 0 { return gr; }
+        if x86_rooted {                                            // the program is shown its own name of the folder
+            i64 k = 0;
+            while k < x86_root.len && x86_gm[a1 + k] == x86_root[k] { k += 1; }
+            if k == x86_root.len {
+                i64 o = 0;
+                while x86_gm[a1 + k] != 0 { x86_gm[a1 + o] = x86_gm[a1 + k]; o += 1; k += 1; }
+                if o == 0 { x86_gm[a1] = '/'; o = 1; }
+                x86_gm[a1 + o] = 0;
+            }
+        }
         return a1;
     }
     if nr == 267 {                                                                               // readlinkat
         if a2 <= 0 || a3 <= 0 || a3 + 1 > x86_gsize || a2 >= x86_gsize { return -14; }
-        return Sys::readlink((x86_gm + a2), (x86_gm + a3), a4);
+        return Sys::readlink((char^)x86_hpath(a2), (x86_gm + a3), a4);
     }
     if nr == 5 || nr == 262 {                                                                    // fstat, newfstatat: the host fills its own layout, the guest gets its layout
         char hst[160];
         for k in 0..160 { hst[k] = 0; }
         i64 r2 = 0;
         i64 outp = a2;
-        if nr == 5 { r2 = Sys::call(80, a1, (i64)@hst, 0, 0, 0, 0); }
+        if nr == 5 { r2 = Sys::fstat(a1, @hst); }
         else {
             outp = a3;
             if a2 <= 0 || a2 >= x86_gsize { return -14; }
             i64 dfd = -100; if a1 != FD_HERE { dfd = a1; }
-            r2 = Sys::call(SYS_STAT, dfd, (i64)(x86_gm + a2), (i64)@hst, a4, 0, 0);
+            r2 = Sys::call(SYS_STAT, dfd, x86_hpath(a2), (i64)@hst, a4, 0, 0);
         }
         if r2 < 0 { return r2; }
         if outp <= 0 || outp + 144 > x86_gsize { return -14; }
         // arm64 layout: dev 0 ino 8 mode 16 nlink 20 uid 24 gid 28 rdev 32 size 48 blksize 56 blocks 64 atime 72 mtime 88 ctime 104
         // x86_64 layout: dev 0 ino 8 nlink 16 mode 24 uid 28 gid 32 rdev 40 size 48 blksize 56 blocks 64 atime 72 mtime 88 ctime 104
         for k in 0..144 { x86_gm[outp + k] = 0; }
+        if STAT_MODE_AT == 24 { for k = 0 < 144; k++ { x86_gm[outp + k] = hst[k]; } return 0; }
         for k in 0..16 { x86_gm[outp + k] = hst[k]; }                                                  // dev, ino
         for k in 0..4 { x86_gm[outp + 24 + k] = hst[16 + k]; }                                         // mode
         for k in 0..4 { x86_gm[outp + 16 + k] = hst[20 + k]; }                                         // nlink

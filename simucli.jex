@@ -352,12 +352,25 @@ i64 x86_cli(String cmd, String[] a, i64 at) {
         if opt == "--count" { counting = true; }
         else if opt == "--time" { show_time = true; }
         else if opt == "--no-env" { with_env = false; }
+        else if opt == "--root" && at + 1 < a.len {
+            at += 1;
+            x86_root = real_path(a[at] + "");
+            x86_rooted = true;
+            while x86_root.len > 1 && x86_root[x86_root.len - 1] == '/' { x86_root = x86_root.slice(0, x86_root.len - 1) + ""; }
+            if !Dir::exists(x86_root + "") { jerr << "simucli: --root: " << x86_root << " is not a folder\n"; return 2; }
+        }
         else if opt == "--limit" && at + 1 < a.len { at += 1; limit = a[at].to_int(); if limit < 1 { jerr << "simucli: --limit N needs a number from 1\n"; return 2; } }
         else { jerr << "simucli: unknown option " << opt << " (simucli help)\n"; return 2; }
         at += 1;
     }
     if at >= a.len { jerr << "simucli: which program? (simucli help)\n"; return 2; }
     String prog = a[at] + "";
+    if x86_rooted {                                            // PROG is a name inside the root; the program starts in "/"
+        if prog[0] == '/' { prog = x86_root + prog; }
+        else { prog = x86_root + "/" + prog; }
+        a[at] = prog + "";
+        Sys::chdir(x86_root.c());
+    }
     String[] pargs = a;
     i64 pat = at;
     if tracing {                                              // simucli trace PROG [N]: the first N (50) instructions
@@ -884,14 +897,18 @@ i64 main() {
     if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; m_boot = c == "boot"; at = 2; }
     if c != "boot" && c != "demo" {                                // an x86-64 program (the file tells): the x86-64 core runs it
         i64 pi = at;
+        String root = "";
         while pi < a.len {
             String w = a[pi] + "";
             if !w.starts_with("-") || w.len < 2 { break; }
             if w == "--limit" || w == "--ram" { pi += 1; }
+            if w == "--root" && pi + 1 < a.len { pi += 1; root = a[pi] + ""; }
             pi += 1;
         }
         if pi < a.len {
-            String cand = real_path(a[pi] + "");
+            String cand = a[pi] + "";
+            if root.len > 0 { if cand[0] == '/' { cand = root + cand; } else { cand = root + "/" + cand; } }
+            cand = real_path(cand + "");
             if x86_machine_of(cand) == 0x3e {
                 String how = "run";
                 if c == "stats" { how = "stats"; }

@@ -1,0 +1,11 @@
+#import <stdlib>
+fn main() {
+    Result<String, Error> r = Fs::read_text("/etc/os-release");
+    if r.is_ok() { jout << r.unwrap(); } else { jout << "no file\n"; }
+    jout << "up=" << Fs::exists("/../../etc/passwd") << " etc=" << Dir::exists("/etc") << "\n";
+    Result<String, Error> c = Dir::current();
+    if c.is_ok() { jout << "cwd=" << c.unwrap() << "\n"; }
+    Result<String[], Error> l = Dir::list("/etc");
+    if l.is_ok() { for n in l.unwrap() { jout << "list=" << n << "\n"; } }
+    return 0;
+}
