@@ -24,7 +24,7 @@ String read_text_line(bool hidden) {
 }
 #import "s86_line"
 
-String s86_version() { return "0.6.0"; }
+String s86_version() { return "0.6.1"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;

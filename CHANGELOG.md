@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.1 (2026-12-12)
+* **Added: the file for Windows 10 / 11** (`simucli-win10_11.exe`, `-target win64`) in the release, next to ARM64, ARM32 and x86-64 Linux. Checked on Windows by the owner.
+
 ## 0.6.0 (2026-12-12)
 * **Added: `distro`**: `distro list | add (folder, tar, busybox) | login | remove`, and `login DIR`: the shell of a Linux folder inside the simulator (the calls busybox needs: dup, poll, ids, time, fork, vfork, clone, execve, wait4, pipe, dup2).
 * **Added: help in the shape of `gh`**: `simucli help CMD`, `simucli CMD --help`; **a wrong word is marked** (`^^^^`) and the nearest command, subcommand or flag is offered.
