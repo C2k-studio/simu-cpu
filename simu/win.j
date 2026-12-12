@@ -145,8 +145,7 @@ bool win_zero(String fn) {
 
 // the files the program opened (only these may be read, written and closed by it) and the words after the program
 bool win_fd[1024];
-String[] win_args;
-i64 win_args_from;
+String[] win_args;                     // copies of the words after the program (not the array of the caller, which may be freed)
 
 bool win_may(i64 fd) { if fd >= 0 && fd <= 2 { return true; } if fd < 0 || fd >= 1024 { return false; } return win_fd[fd]; }
 
@@ -195,7 +194,7 @@ i64 win_cmdline() {
     i64 at = x86_mmap_next; x86_mmap_next += 65536;
     i64 n = 0;
     x86_wr(at, 2, 'a'); n = 1;
-    for i = win_args_from < win_args.len; i++ {
+    for i = 0 < win_args.len; i++ {
         String a = win_args[i] + "";
         if n + a.len + 4 > 32000 { break; }
         x86_wr(at + 2 * n, 2, ' '); n += 1;

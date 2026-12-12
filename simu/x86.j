@@ -1470,7 +1470,8 @@ i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bo
     String pdata = "";
     if pr.is_ok() { pdata = pr.unwrap(); is_pe = win_is_pe64(pdata); }
     if is_pe {
-        win_args = args; win_args_from = first + 1;
+        win_args = arr(8);
+        for i = first + 1 < args.len; i++ { win_args.push(args[i] + ""); }
         if win_load(path, pdata) == 0 { return 0; }
     } else {
         if x86_load_elf(path, args, first) == 0 { return 0; }
