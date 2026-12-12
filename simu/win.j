@@ -258,6 +258,31 @@ i64 win_narrow(i64 src, i64 len, i64 dst, i64 room) {
     return n;
 }
 
+// times and folders. A time of Windows (FILETIME) counts 100 ns from the year 1601.
+i64 win_lasterr;
+
+i64 win_filetime() { return Time::now_ms() * 10000 + 116444736000000000; }
+
+// GetFileAttributesExW(name, level, data): attributes at 0, three times, the size (high at 28, low at 32)
+i64 win_attr(i64 name, i64 data) {
+    String path = win_wpath(name);
+    if data < 0 || data + 40 > x86_gsize { return 0; }
+    for i = 0 < 40; i++ { x86_gm[data + i] = 0; }
+    if Dir::exists(path + "") { x86_wr(data, 4, 16); return 1; }
+    i64 fd = Sys::open((char^)(path + ""), 0, 0);                 // the same way the program opens it
+    if fd < 0 { win_lasterr = 2; return 0; }
+    i64 size = Sys::lseek(fd, 0, 2);
+    Sys::close(fd);
+    if size < 0 { size = 0; }
+    x86_wr(data, 4, 128);
+    x86_wr(data + 20, 8, win_filetime());
+    x86_wr(data + 28, 4, size >> 32);
+    x86_wr(data + 32, 4, size);
+    return 1;
+}
+
+i64 win_done(bool ok) { if ok { return 1; } win_lasterr = 2; return 0; }
+
 // the program called a function through the import table: answer it, then return to the caller (the way of `ret`)
 void win_call() {
     i64 k = (x86_rip - win_hook()) / 16;
@@ -307,7 +332,7 @@ void win_call() {
                 if a4 != 0 { x86_wr(a4, 4, got); }
             }
         }
-    } else if win_same(fn, "GetLastError") { ret = 0; } else if win_same(fn, "VirtualAlloc") {                        // (address, size, type, protection): fresh zero memory
+    } else if win_same(fn, "GetLastError") { ret = win_lasterr; } else if win_same(fn, "VirtualAlloc") {                        // (address, size, type, protection): fresh zero memory
         i64 len = (a2 + 4095) & ~4095;
         if len <= 0 || x86_mmap_next + len > x86_gsize - 0x1000000 { ret = 0; }
         else { ret = x86_mmap_next; x86_mmap_next += len; }
@@ -327,6 +352,14 @@ void win_call() {
     else if win_same(fn, "GetCommandLineW") { ret = win_cmdline(); }
     else if win_same(fn, "MultiByteToWideChar") { ret = win_widen(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
     else if win_same(fn, "WideCharToMultiByte") { ret = win_narrow(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
+    else if win_same(fn, "GetSystemTimeAsFileTime") { if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, win_filetime()); } }
+    else if win_same(fn, "QueryPerformanceCounter") { ret = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, Time::now_ms() * 10000); ret = 1; } }
+    else if win_same(fn, "QueryPerformanceFrequency") { ret = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, 10000000); ret = 1; } }
+    else if win_same(fn, "Sleep") { Time::sleep_ms(a1 & 0xffffffff); }
+    else if win_same(fn, "GetFileAttributesExW") { ret = win_attr(a1, a3); }
+    else if win_same(fn, "CreateDirectoryW") { ret = win_done(Dir::make(win_wpath(a1)).is_ok()); }
+    else if win_same(fn, "RemoveDirectoryW") { ret = win_done(Dir::remove(win_wpath(a1)).is_ok()); }
+    else if win_same(fn, "MoveFileExW") { ret = win_done(Fs::rename(win_wpath(a1), win_wpath(a2)).is_ok()); }
     else if win_same(fn, "CreateFile2") { ret = win_open(a1, a2, a4); }
     else if win_same(fn, "SetFilePointerEx") {                      // (handle, offset, &position, whence)
         i64 fd = a1 - 0x100;

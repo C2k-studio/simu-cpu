@@ -1,0 +1,16 @@
+#import <stdlib>
+fn main() {
+    i64 a = Time::now_ms(); Time::sleep_ms(50);
+    if Time::now_ms() - a >= 40 { jout << "slept "; }
+    Dir::remove("gd");
+    Dir::make("gd"); if Dir::exists("gd") { jout << "dir "; }
+    Fs::write_text("gd/a", "abc");
+    if Fs::exists("gd/a") { jout << "exists "; }
+    Fs::rename("gd/a", "gd/b");
+    Result<i64, Error> n = Fs::size("gd/b");
+    if n.is_ok() { jout << n.unwrap() << " "; }
+    Fs::remove("gd/b");
+    if Dir::remove("gd").is_ok() { jout << "removed"; }
+    jout << "\n";
+    return 0;
+}
