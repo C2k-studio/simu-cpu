@@ -37,8 +37,25 @@ void cfg_one(String name, String value, String help) {
     set_help.push(help + "");
 }
 
+// Windows has no HOME and no TMPDIR: the profile folder and TEMP
+Option<String> home_var() {
+#if OS == "win"
+    return Env::get("USERPROFILE");
+#else
+    return Env::get("HOME");
+#end
+}
+
+Option<String> temp_var() {
+#if OS == "win"
+    return Env::get("TEMP");
+#else
+    return Env::get("TMPDIR");
+#end
+}
+
 String cfg_dir() {
-    switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { return h + "/.config/simucli"; } } Option::None: { } }
+    switch home_var() { Option::Some(h): { if h.len > 0 { return h + "/.config/simucli"; } } Option::None: { } }
     return ".simucli";
 }
 
@@ -108,7 +125,7 @@ void cfg_load() {
     Result<String, Error> r = Fs::read_text(cfg_dir() + "/config");
     if r.is_err() {
         // the settings of the old name (simu86) stay readable: they are saved in the new folder at the next /set
-        switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { r = Fs::read_text(h + "/.config/simu86/config"); } } Option::None: { } }
+        switch home_var() { Option::Some(h): { if h.len > 0 { r = Fs::read_text(h + "/.config/simu86/config"); } } Option::None: { } }
     }
     if r.is_err() { return; }
     String t = r.take();
@@ -225,7 +242,7 @@ void flush_out() { Sys::write(1, null, 0); }
 
 // ---------------------------------------------------------------- folders: dir, cd, pwd (the drives of the shell work too)
 String home_folder() {
-    switch Env::get("HOME") { Option::Some(h): { if h.len > 0 { return h + ""; } } Option::None: { } }
+    switch home_var() { Option::Some(h): { if h.len > 0 { return h + ""; } } Option::None: { } }
     return "/";
 }
 
@@ -299,7 +316,7 @@ bool m_loaded;
 String[] m_args;
 
 String temp_folder() {
-    switch Env::get("TMPDIR") { Option::Some(t): { if t.len > 0 { return t + ""; } } Option::None: { } }
+    switch temp_var() { Option::Some(t): { if t.len > 0 { return t + ""; } } Option::None: { } }
     return ".";
 }
 
