@@ -44,7 +44,7 @@ P "/load $E/hello.jex\n/break 0x400000b0\n/step\n/reset\n/run\n/run\n/exit\n"; g
 P "/load f.jex\n/run\n/regs\n/info\n/exit\n"; grep -q "stopped on a fault" o && grep -q "pc " o || bad "the prompt stays after a fault"
 P "/set ram 128\n/set ram 0\n/set cpu x86-64\n/set nothing 1\n/config\n/exit\n"; grep -q "ram = 128" o && grep -q "1 to 1024" o && grep -q "cpu = x86-64" o && grep -q "no setting nothing" o || bad "settings"
 grep -qx "ram 128" "$T/.config/simucli/config" || bad "the settings are saved"
-P "/defaults\n/bogus\n/run\n/exit\n"; grep -q "unknown command bogus" o && grep -q "nothing is loaded" o || bad "defaults, unknown command, run without a program"
+P "/defaults\n/bogus\n/run\n/exit\n"; grep -q 'unknown command "/bogus"' o && grep -q "nothing is loaded" o || bad "defaults, unknown command, run without a program"
 printf 'not a program\n' > n.txt; rc=0; run n.txt || rc=$?; [ "$rc" = 2 ] || bad "a file that is no program"
 "$S" set compiler "$JCMP" > o || bad "set compiler again"
 mkdir -p "$T/proj/sub"; cp "$E/hello.jex" "$T/proj/h.jex"; printf 'x' > "$T/proj/.hid"

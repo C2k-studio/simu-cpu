@@ -840,12 +840,14 @@ String nearest(String w, String words) {
 // say what is wrong, where, and what was probably meant: "simucli distro lsit" -> the word under the marks
 i64 wrong_word(String before, String word, String what, String words, String help) {
     jerr << "simucli: unknown " << what << " \"" << word << "\"\n\n";
-    jerr << "  " << before << " " << word << "\n  ";
-    for i = 0 < before.len + 1; i++ { jerr << " "; }
+    String lead = "";
+    if before.len > 0 { lead = before + " "; }
+    jerr << "  " << lead << word << "\n  ";
+    for i = 0 < lead.len; i++ { jerr << " "; }
     for i = 0 < word.len; i++ { jerr << "^"; }
     jerr << "\n";
     String n = nearest(word + "", words + "");
-    if n.len > 0 { jerr << "\ndid you mean:  " << before << " " << n << "\n"; }
+    if n.len > 0 { jerr << "\ndid you mean:  " << lead << n << "\n"; }
     jerr << "\nsee: " << help << "\n";
     return 2;
 }
@@ -1119,8 +1121,18 @@ bool command(String line) {
     if w.len == 0 { return true; }
     String c = w[0] + "";
     if c.starts_with("/") { c = c.slice(1, c.len); }
+    // "simucli distro list" typed at the prompt is the same line without its first word
+    if c == "simucli" && w.len > 1 {
+        String[] t = arr(8);
+        for i = 1 < w.len; i++ { t.push(w[i] + ""); }
+        w = t;
+        c = w[0] + "";
+    }
     if c == "exit" || c == "quit" || c == "q" { return false; }
-    if c == "help" || c.len == 0 { help(); }
+    if c == "help" && w.len > 1 { String t = w[1] + ""; cli_help(t + ""); }
+    else if c == "help" || c.len == 0 { help(); }
+    else if w.len > 1 && w[1] == "--help" { cli_help(c + ""); }
+    else if c == "version" { jout << "simucli " << s86_version() << "\n"; }
     else if c == "load" || c == "boot" {
         if w.len < 2 { jout << "/" << c << " FILE\n"; return true; }
         bool virt = cfg("target") == "virt";
@@ -1194,7 +1206,17 @@ bool command(String line) {
         else { cfg_set(w[1] + "", w[2] + ""); }
     }
     else if c == "defaults" { cfg_defaults(); cfg_save(); jout << "the settings are the first ones again\n"; }
-    else { jout << "unknown command " << c << " (/help; type / for the list)\n"; }
+    else if c == "login" || c == "distro" || c == "trace" || c == "cpus" {
+        String self = stg(Sys::arg(0));
+        String[] a = arr(8);
+        for i = 0 < w.len; i++ { if i == 0 { a.push(c + ""); } else { a.push(w[i] + ""); } }
+        flush_out();
+        Result<i64, Error> r = Proc::run(self + "", a);
+        if r.is_err() { jerr << "simucli: cannot start " << self << "\n"; }
+    }
+    else {
+        wrong_word("", "/" + c, "command", "/load /boot /run /step /regs /mem /map /break /stats /reset /info /demo /target /ram /ext /config /set /defaults /dir /cd /pwd /help /exit /login /distro /trace /cpus /version", "/help (type / for the list)");
+    }
     return true;
 }
 
