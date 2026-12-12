@@ -160,10 +160,10 @@ String win_wpath(i64 a) {
         if c >= 0xd800 && c < 0xdc00 { c = 0x10000 + ((c - 0xd800) << 10) + (x86_rd(a + 2 * n, 2) - 0xdc00); n += 1; }
         if c == 92 { c = '/'; }
         char b = 0;
-        if c < 128 { b = c; s = s + b; }
-        else if c < 0x800 { b = 0xc0 | (c >> 6); s = s + b; b = 0x80 | (c & 63); s = s + b; }
-        else if c < 0x10000 { b = 0xe0 | (c >> 12); s = s + b; b = 0x80 | ((c >> 6) & 63); s = s + b; b = 0x80 | (c & 63); s = s + b; }
-        else { b = 0xf0 | (c >> 18); s = s + b; b = 0x80 | ((c >> 12) & 63); s = s + b; b = 0x80 | ((c >> 6) & 63); s = s + b; b = 0x80 | (c & 63); s = s + b; }
+        if c < 128 { b = c; s.push(b); }
+        else if c < 0x800 { b = 0xc0 | (c >> 6); s.push(b); b = 0x80 | (c & 63); s.push(b); }
+        else if c < 0x10000 { b = 0xe0 | (c >> 12); s.push(b); b = 0x80 | ((c >> 6) & 63); s.push(b); b = 0x80 | (c & 63); s.push(b); }
+        else { b = 0xf0 | (c >> 18); s.push(b); b = 0x80 | ((c >> 12) & 63); s.push(b); b = 0x80 | ((c >> 6) & 63); s.push(b); b = 0x80 | (c & 63); s.push(b); }
     }
     return s;
 }
@@ -182,7 +182,8 @@ i64 win_open(i64 name, i64 access, i64 how) {
     if how == 4 { flags = flags | 64; }
     if how == 5 { flags = flags | 512; }
     String path = win_wpath(name);
-    i64 fd = Sys::open((char^)(path + ""), flags, 420);
+    char^ cp = path.c();                     // kept in a variable: with a temporary the Windows build passed an empty name
+    i64 fd = Sys::open(cp, flags, 420);
     if fd < 0 { return -1; }
     if fd >= 1024 { Sys::close(fd); return -1; }
     win_fd[fd] = true;
