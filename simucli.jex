@@ -360,7 +360,7 @@ i64 x86_cli(String cmd, String[] a, i64 at) {
             if !Dir::exists(x86_root + "") { jerr << "simucli: --root: " << x86_root << " is not a folder\n"; return 2; }
         }
         else if opt == "--limit" && at + 1 < a.len { at += 1; limit = a[at].to_int(); if limit < 1 { jerr << "simucli: --limit N needs a number from 1\n"; return 2; } }
-        else { jerr << "simucli: unknown option " << opt << " (simucli help)\n"; return 2; }
+        else { return wrong_word("simucli run", opt + "", "flag", "--ram --limit --regs --stats --boot --count --time --no-env --root", "simucli help run"); }
         at += 1;
     }
     if at >= a.len { jerr << "simucli: which program? (simucli help)\n"; return 2; }
@@ -509,7 +509,7 @@ i64 run_options(String[] a, i64 at) {
             String wrong = cfg_wrong(name + "", a[at] + "");
             if wrong.len > 0 { jerr << "simucli: " << wrong << "\n"; return -1; }
             set_val[cfg_find(name + "")] = a[at] + "";
-        } else { jerr << "simucli: unknown option " << o << " (simucli help)\n"; return -1; }
+        } else { wrong_word("simucli run", o + "", "flag", "--ram --limit --regs --stats --boot --count --time --no-env --root", "simucli help run"); return -1; }
         at += 1;
     }
     return at;
@@ -790,6 +790,66 @@ bool distro_tool(String tool, String a1, String a2, String a3) {
     return r.unwrap() == 0;
 }
 
+// ---------------------------------------------------------------- a word typed wrong: which one was meant
+// the number of letters to add, drop, change or swap to get b from a (at most 40 letters are looked at)
+i64 typo_cost(String a, String b) {
+    i64 d[1681];
+    i64 n = a.len; i64 m = b.len;
+    if n > 40 || m > 40 { return 99; }
+    for i = 0 < n + 1; i++ { d[i * 41] = i; }
+    for j = 0 < m + 1; j++ { d[j] = j; }
+    for i = 1 < n + 1; i++ {
+        for j = 1 < m + 1; j++ {
+            i64 sub = 1; if a[i - 1] == b[j - 1] { sub = 0; }
+            i64 v = d[(i - 1) * 41 + j - 1] + sub;
+            i64 u = d[(i - 1) * 41 + j] + 1; if u < v { v = u; }
+            i64 l = d[i * 41 + j - 1] + 1; if l < v { v = l; }
+            if i > 1 && j > 1 {
+                if a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { i64 t = d[(i - 2) * 41 + j - 2] + 1; if t < v { v = t; } }
+            }
+            d[i * 41 + j] = v;
+        }
+    }
+    return d[n * 41 + m];
+}
+
+// words: "run stats ..."; the nearest one to w, "" when none is near
+String nearest(String w, String words) {
+    String best = "";
+    i64 cost = 99;
+    String one = "";
+    for i = 0 < words.len + 1; i++ {
+        bool end = i == words.len;
+        if !end { end = words[i] == ' '; }
+        if end {
+            if one.len > 0 {
+                i64 c = typo_cost(w + "", one + "");
+                bool starts = false;
+                if w.len >= 2 { starts = one.starts_with(w + ""); }
+                if starts { c = 1; }
+                if c < cost { cost = c; best = one + ""; }
+            }
+            one = "";
+        } else { one = one + words[i]; }
+    }
+    i64 most = 2; if w.len <= 3 { most = 1; }
+    if cost > most { return ""; }
+    return best;
+}
+
+// say what is wrong, where, and what was probably meant: "simucli distro lsit" -> the word under the marks
+i64 wrong_word(String before, String word, String what, String words, String help) {
+    jerr << "simucli: unknown " << what << " \"" << word << "\"\n\n";
+    jerr << "  " << before << " " << word << "\n  ";
+    for i = 0 < before.len + 1; i++ { jerr << " "; }
+    for i = 0 < word.len; i++ { jerr << "^"; }
+    jerr << "\n";
+    String n = nearest(word + "", words + "");
+    if n.len > 0 { jerr << "\ndid you mean:  " << before << " " << n << "\n"; }
+    jerr << "\nsee: " << help << "\n";
+    return 2;
+}
+
 // ---------------------------------------------------------------- help of the command line, in the shape of gh
 i64 cli_help(String topic) {
     if topic.len == 0 {
@@ -988,8 +1048,7 @@ i64 cli_help(String topic) {
         jout << "  simucli map\n";
         return 0;
     }
-    jerr << "simucli: no help for " << topic << " (simucli help)\n";
-    return 2;
+    return wrong_word("simucli help", topic + "", "command", "run stats trace info login distro config set demo boot map cpus load defaults version", "simucli help");
 }
 
 i64 distro_cli(String[] a) {                                      // a[2] is the subcommand
@@ -1008,8 +1067,7 @@ i64 distro_cli(String[] a) {                                      // a[2] is the
     }
     bool is_add = sub == "add";
     bool is_remove = sub == "remove";
-    if !is_add && !is_remove { jerr << "simucli: distro: unknown command " << sub << " (simucli distro help)\n"; return 2; }
-    if a.len < 4 { jerr << "simucli: distro " << sub << " needs a NAME\n"; return 2; }
+    if !is_add && !is_remove { return wrong_word("simucli distro", sub + "", "subcommand", "list add login remove help", "simucli help distro"); }
     String name = a[3] + "";
     if !distro_name_ok(name + "") { jerr << "simucli: a name has letters, digits, . - _ (not first . or -)\n"; return 2; }
     String to = distro_dir(name + "");
@@ -1171,6 +1229,18 @@ i64 main() {
         String t = "";
         if a.len > 2 { t = a[2] + ""; }
         return cli_help(t + "");
+    }
+    // a first word that is no command and no file
+    if c.find("/") < 0 && c.find(".") < 0 && !c.starts_with("-") {
+        String all = "run stats trace info login distro config set demo boot map cpus load defaults version help";
+        bool is_cmd = false;
+        String one = "";
+        for i = 0 < all.len + 1; i++ {
+            bool end = i == all.len;
+            if !end { end = all[i] == ' '; }
+            if end { if one == c { is_cmd = true; } one = ""; } else { one = one + all[i]; }
+        }
+        if !is_cmd { if !Fs::exists(real_path(c + "")) { return wrong_word("simucli", c + "", "command", all + "", "simucli help"); } }
     }
     // COMMAND --help (only right after the command: later words belong to the program)
     if a.len > 2 {
