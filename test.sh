@@ -120,6 +120,10 @@ if [ "$(uname -m)" = x86_64 ] && [ -x /usr/bin/busybox ] && ! ldd /usr/bin/busyb
     mkdir -p "$T/l/bin" "$T/l/etc"; for a in sh ls cat; do cp /usr/bin/busybox "$T/l/bin/$a"; done; echo in-login > "$T/l/etc/msg"
     printf "cat /etc/msg\necho bye | cat\nexit 3\n" | { rc=0; "$S" login "$T/l" > "$T/o" 2>/dev/null || rc=$?; echo "code $rc" >> "$T/o"; }; grep -qx "in-login" "$T/o" && grep -qx "bye" "$T/o" && grep -qx "code 3" "$T/o" || { cat "$T/o"; echo "simucli test: login"; exit 1; }
 fi
+# distro: add, list, login, remove (HOME is the scratch folder of the tests)
+if [ "$(uname -m)" = x86_64 ] && [ -x /usr/bin/busybox ] && ! ldd /usr/bin/busybox >/dev/null 2>&1; then
+    "$S" distro add tiny busybox >/dev/null && [ "$("$S" distro list)" = tiny ] && [ "$(echo uname | "$S" distro login tiny 2>/dev/null)" = Linux ] && "$S" distro remove tiny >/dev/null && [ -z "$("$S" distro list 2>/dev/null)" ] || { echo "simucli test: distro"; exit 1; }
+fi
 # --root: the program sees the folder as /
 if [ "$(uname -m)" = x86_64 ]; then
     mkdir -p "$T/r/etc" "$T/r/bin"; echo inside-the-root > "$T/r/etc/os-release"

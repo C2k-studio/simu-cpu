@@ -743,7 +743,8 @@ void help() {
     jout << "  --boot        the empty machine\n";
     jout << "  x86-64: --count --time --no-env\n";
     jout << "  --root DIR    DIR is / for it\n";
-    jout << "  login DIR     shell of a Linux dir\n\n";
+    jout << "  login NAME    shell of a distro/dir\n";
+    jout << "  distro help   add, list, remove\n\n";
     jout << "Examples:\n";
     jout << "  simucli demo\n";
     jout << "  simucli prog.jex\n";
@@ -766,6 +767,99 @@ void show_ext() {
     jout << "  touch    touch and time\n";
     jout << "  virtio   32 empty slots\n";
     jout << "not yet: virtio-blk, net, sound\n";
+}
+
+// ---------------------------------------------------------------- distro: Linux folders kept by name (simucli distro ..., simucli login NAME)
+String distro_dir(String name) { return cfg_dir() + "/distros/" + name; }
+
+bool distro_name_ok(String n) {
+    if n.len == 0 || n.len > 40 || n[0] == '.' || n[0] == '-' { return false; }
+    for i = 0 < n.len; i++ {
+        char c = n[i];
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') { return false; }
+    }
+    return true;
+}
+
+bool distro_tool(String tool, String a1, String a2, String a3) {
+    String[] v = arr(4);
+    v.push(a1 + ""); v.push(a2 + "");
+    if a3.len > 0 { v.push(a3 + ""); }
+    Result<i64, Error> r = Proc::run(tool + "", v);
+    if r.is_err() { return false; }
+    return r.unwrap() == 0;
+}
+
+i64 distro_usage() {
+    jout << "simucli distro <command>\n\n";
+    jout << "  list              what is here\n";
+    jout << "  add NAME FROM     FROM: a folder,\n";
+    jout << "                    a .tar(.gz) file,\n";
+    jout << "                    or busybox\n";
+    jout << "  login NAME        its shell\n";
+    jout << "  remove NAME       delete it\n\n";
+    jout << "  leave the shell with: exit\n";
+    return 0;
+}
+
+i64 distro_cli(String[] a) {                                      // a[2] is the subcommand
+    String sub = "";
+    if a.len > 2 { sub = a[2] + ""; }
+    if sub == "" { return distro_usage(); }
+    if sub == "help" { return distro_usage(); }
+    if sub == "--help" { return distro_usage(); }
+    if sub == "list" {
+        i64 n = 0;
+        Result<String[], Error> r = Dir::list(cfg_dir() + "/distros");
+        if r.is_ok() { for d in r.unwrap() { jout << d << "\n"; n += 1; } }
+        if n == 0 { jerr << "no distro yet (simucli distro add NAME FROM)\n"; }
+        return 0;
+    }
+    bool is_add = sub == "add";
+    bool is_remove = sub == "remove";
+    if !is_add && !is_remove { jerr << "simucli: distro: unknown command " << sub << " (simucli distro help)\n"; return 2; }
+    if a.len < 4 { jerr << "simucli: distro " << sub << " needs a NAME\n"; return 2; }
+    String name = a[3] + "";
+    if !distro_name_ok(name + "") { jerr << "simucli: a name has letters, digits, . - _ (not first . or -)\n"; return 2; }
+    String to = distro_dir(name + "");
+    if sub == "remove" {
+        if !Dir::exists(to + "") { jerr << "simucli: no distro " << name << "\n"; return 1; }
+        if !distro_tool("rm", "-rf", "--", to + "") { jerr << "simucli: cannot delete " << to << "\n"; return 1; }
+        jout << "removed " << name << "\n";
+        return 0;
+    }
+    if a.len < 5 { jerr << "simucli: distro add NAME FROM (a folder, a .tar file, or busybox)\n"; return 2; }
+    if Dir::exists(to + "") { jerr << "simucli: " << name << " is there already (simucli distro remove " << name << ")\n"; return 1; }
+    String from = a[4] + "";
+    bool busy = from == "busybox";
+    if !busy { from = real_path(from + ""); }
+    bool no_bb = false;
+    if busy { no_bb = !Fs::exists("/usr/bin/busybox"); }
+    if no_bb { jerr << "simucli: /usr/bin/busybox is not on this machine (install busybox-static)\n"; return 1; }
+    bool missing = false;
+    if !busy { if !Fs::exists(from + "") { missing = !Dir::exists(from + ""); } }
+    if missing { jerr << "simucli: " << from << " is not there\n"; return 1; }
+    Dir::make_all(to + "");
+    bool ok = true;
+    if busy {
+        Dir::make_all(to + "/bin"); Dir::make_all(to + "/etc"); Dir::make_all(to + "/tmp");
+        String[] names = arr(16);
+        names.push("busybox"); names.push("sh"); names.push("ls"); names.push("cat"); names.push("echo"); names.push("cp"); names.push("mv"); names.push("rm");
+        names.push("mkdir"); names.push("grep"); names.push("sed"); names.push("head"); names.push("wc"); names.push("env"); names.push("pwd"); names.push("uname");
+        for x in names { if ok { ok = distro_tool("cp", "/usr/bin/busybox", to + "/bin/" + x, ""); } }
+    } else if Dir::exists(from + "") {
+        ok = distro_tool("cp", "-a", from + "/.", to + "");
+    } else {
+        ok = distro_tool("tar", "-xf", from + "", "-C" + to);
+    }
+    if ok { ok = Fs::exists(to + "/bin/sh"); }
+    if !ok {
+        distro_tool("rm", "-rf", "--", to + "");
+        jerr << "simucli: nothing added: " << from << " gives no bin/sh (a static x86-64 busybox)\n";
+        return 1;
+    }
+    jout << "added " << name << " (simucli login " << name << ")\n";
+    return 0;
 }
 
 // one line of the prompt; false: leave
@@ -897,9 +991,22 @@ i64 main() {
         return x86_cli("trace", a, 2);
     }
     if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; m_boot = c == "boot"; at = 2; }
+    if c == "distro" {
+        if a.len > 2 && a[2] == "login" {                          // distro login NAME = login NAME
+            String[] l2 = arr(8);
+            l2.push(a[0] + ""); l2.push("login");
+            for i = 3 < a.len; i++ { l2.push(a[i] + ""); }
+            a = l2;
+            c = "login";
+        } else { return distro_cli(a); }
+    }
     if c == "login" {                                              // login FOLDER: the shell of a Linux folder (busybox and the like)
         if a.len < 3 { jerr << "simucli: login needs a folder that has /bin/sh (simucli help)\n"; return 2; }
-        String folder = real_path(a[2] + "");
+        String folder = "";
+        bool named = false;
+        if distro_name_ok(a[2] + "") { named = Dir::exists(distro_dir(a[2] + "")); }
+        if named { folder = distro_dir(a[2] + ""); }
+        else { folder = real_path(a[2] + ""); }
         if !Fs::exists(folder + "/bin/sh") { jerr << "simucli: " << folder << "/bin/sh is not there (a folder with a static x86-64 busybox as bin/sh)\n"; return 1; }
         String[] l = arr(8);
         l.push(a[0] + ""); l.push("run"); l.push("--root"); l.push(folder + ""); l.push("/bin/sh");
