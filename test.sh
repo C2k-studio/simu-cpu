@@ -17,6 +17,9 @@ run() { "$S" "$@" > o 2>&1; }
 P() { printf "$1" | "$S" > o 2>&1 || true; }
 "$S" set compiler "$JCMP" > o || bad "set compiler"
 [ "$("$S" version)" = "simucli $(cat "$OLDPWD/VERSION")" ] || bad "version differs from VERSION"
+rc=0; "$S" run --ram 2>/dev/null || rc=$?; [ $rc = 2 ] || bad "--ram without a number"
+rc=0; "$S" run --nope x 2>/dev/null || rc=$?; [ $rc = 2 ] || bad "an unknown option"
+"$S" demo --regs 2>/dev/null | grep -q "x30" || bad "demo --regs shows the registers"
 "$S" help | grep -q "^Examples" && "$S" help | grep -q "simucli demo" || bad "help has examples"
 [ "$("$S" help | awk 'length($0) > 40' | wc -l | tr -d ' ')" = 0 ] || bad "a line of help is too long for a phone"
 "$S" map > o 2>&1; grep -q "0x09000000    serial port" o && grep -q "0x40000000    RAM" o && grep -q "0x0A000000    disk" o || bad "the memory map (simucli map)"

@@ -449,6 +449,28 @@ void cpus_text() {
 
 bool m_boot;                     // the person asked for the empty machine
 
+// the options of one run, written before the program; nothing is saved. The place of the program, or -1 after a message.
+bool opt_regs;
+bool opt_stats;
+i64 run_options(String[] a, i64 at) {
+    while at < a.len && a[at].starts_with("-") && a[at].len > 1 {
+        String o = a[at] + "";
+        if o == "--regs" { opt_regs = true; }
+        else if o == "--stats" { opt_stats = true; }
+        else if o == "--boot" { m_boot = true; }
+        else if o == "--ram" || o == "--limit" {
+            String name = o.slice(2, o.len);
+            if at + 1 >= a.len { jerr << "simucli: " << o << " needs a number\n"; return -1; }
+            at += 1;
+            String wrong = cfg_wrong(name + "", a[at] + "");
+            if wrong.len > 0 { jerr << "simucli: " << wrong << "\n"; return -1; }
+            set_val[cfg_find(name + "")] = a[at] + "";
+        } else { jerr << "simucli: unknown option " << o << " (simucli help)\n"; return -1; }
+        at += 1;
+    }
+    return at;
+}
+
 // load a source or a program: build it when it is a source
 bool open_program(String name) {
     String path = real_path(name + "");
@@ -666,9 +688,16 @@ void help() {
     jout << "  /defaults     forget settings\n";
     jout << "  /exit         leave\n\n";
     jout << "As commands:\n";
-    jout << "  simucli FILE [ARGS]\n";
+    jout << "  simucli [OPTIONS] FILE [ARGS]\n";
     jout << "  simucli stats FILE\n";
     jout << "  simucli demo | config\n\n";
+    jout << "Options of one run:\n";
+    jout << "  --ram MB      memory (1..1024)\n";
+    jout << "  --limit N     stop after N\n";
+    jout << "  --regs        registers at the end\n";
+    jout << "  --stats       a report at the end\n";
+    jout << "  --boot        the empty machine\n";
+    jout << "  x86-64: --count --time --no-env\n\n";
     jout << "Examples:\n";
     jout << "  simucli demo\n";
     jout << "  simucli prog.jex\n";
@@ -827,7 +856,7 @@ i64 main() {
         while pi < a.len {
             String w = a[pi] + "";
             if !w.starts_with("-") || w.len < 2 { break; }
-            if w == "--limit" { pi += 1; }
+            if w == "--limit" || w == "--ram" { pi += 1; }
             pi += 1;
         }
         if pi < a.len {
@@ -839,7 +868,10 @@ i64 main() {
             }
         }
     }
-    if c == "demo" { demo = true; }
+    if c == "demo" { demo = true; at = 2; }
+    at = run_options(a, at);
+    if at < 0 { return 2; }
+    if opt_stats { stats = true; }
     bool opened = false;
     if demo { opened = open_demo(); }
     else {
@@ -856,6 +888,7 @@ i64 main() {
     i64 code = Simu::exit_code();
     if why == 2 { jerr << "simucli: the limit of " << limit << " instructions is reached\n"; code = 124; }
     forget_built();
+    if opt_regs { show_regs(); }
     if demo { jout << "[ended with the code " << code << ": " << Simu::count() << " instructions]\n"; }
     bool always = cfg("report") == "on";
     if stats || demo || always { report(); }

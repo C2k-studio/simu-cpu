@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+* **Added: options of one run for ARM64 programs: `--ram MB`, `--limit N`, `--regs`, `--stats`, `--boot`.**
 
 ## 0.5.1 (2026-12-10)
 * **Fixed: `/load` of a source said nothing when the compiler was missing or the build failed.**
