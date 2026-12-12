@@ -28,19 +28,58 @@ int ln_width() {
     return c;
 }
 
-// the first byte of the letter before / after the byte `at`
-int ln_prev(String s, int at) { if at <= 0 { return 0; } at -= 1; while at > 0 && (s[at] & 192) == 128 { at -= 1; } return at; }
-int ln_next(String s, int at) { if at >= s.len { return s.len; } at += 1; while at < s.len && (s[at] & 192) == 128 { at += 1; } return at; }
-
-// how many columns the letter that starts at `at` takes (the Thai marks above and below take none)
-int ln_cols(String s, int at) {
+// the code point that starts at the byte `at` (UTF-8), and how many bytes it takes
+int ln_code(String s, int at) {
     int c = s[at] & 255;
-    if c == 224 && at + 2 < s.len {
-        int code = ((c & 15) << 12) | ((s[at + 1] & 63) << 6) | (s[at + 2] & 63);
-        if code == 3633 || (code >= 3636 && code <= 3642) || (code >= 3655 && code <= 3662) { return 0; }
-    }
+    if c < 128 { return c; }
+    if c >= 240 && at + 3 < s.len { return ((c & 7) << 18) | ((s[at + 1] & 63) << 12) | ((s[at + 2] & 63) << 6) | (s[at + 3] & 63); }
+    if c >= 224 && at + 2 < s.len { return ((c & 15) << 12) | ((s[at + 1] & 63) << 6) | (s[at + 2] & 63); }
+    if c >= 192 && at + 1 < s.len { return ((c & 31) << 6) | (s[at + 1] & 63); }
+    return c;
+}
+
+// the columns of a code point: 0 for marks that sit on the letter before (Thai, combining accents, joiners, variation selectors), 2 for wide (CJK, Hangul, emoji), else 1
+int ln_width_of(int code) {
+    if code < 768 { return 1; }
+    if code >= 768 && code <= 879 { return 0; }                                  // combining accents
+    if code == 3633 || (code >= 3636 && code <= 3642) || (code >= 3655 && code <= 3662) { return 0; }   // Thai marks
+    if code >= 8203 && code <= 8207 { return 0; }                                // zero width space, joiners, direction marks
+    if code >= 8400 && code <= 8447 { return 0; }                                // combining marks for symbols
+    if code >= 65024 && code <= 65039 { return 0; }                              // variation selectors
+    if code >= 4352 && code <= 4447 { return 2; }                                // Hangul Jamo
+    if code >= 11904 && code <= 42191 && code != 12351 { return 2; }             // CJK radicals .. Yi
+    if code >= 44032 && code <= 55203 { return 2; }                              // Hangul syllables
+    if code >= 63744 && code <= 64255 { return 2; }                              // CJK compatibility
+    if code >= 65072 && code <= 65135 { return 2; }
+    if code >= 65280 && code <= 65376 { return 2; }                              // full width forms
+    if code >= 65504 && code <= 65510 { return 2; }
+    if code >= 127744 && code <= 128591 { return 2; }                            // emoji and pictographs
+    if code >= 129280 && code <= 129535 { return 2; }                            // more emoji
+    if code >= 131072 && code <= 262141 { return 2; }                            // CJK extensions
     return 1;
 }
+
+// the first byte of the letter (a code point and the marks after it) before / after the byte `at`
+int ln_start(String s, int at) { while at > 0 && (s[at] & 192) == 128 { at -= 1; } return at; }
+int ln_prev(String s, int at) {
+    if at <= 0 { return 0; }
+    at = ln_start(s, at - 1);
+    while at > 0 && ln_width_of(ln_code(s, at)) == 0 { at = ln_start(s, at - 1); }
+    return at;
+}
+int ln_next(String s, int at) {
+    if at >= s.len { return s.len; }
+    at += 1;
+    while at < s.len && (s[at] & 192) == 128 { at += 1; }
+    while at < s.len && ln_width_of(ln_code(s, at)) == 0 {
+        at += 1;
+        while at < s.len && (s[at] & 192) == 128 { at += 1; }
+    }
+    return at;
+}
+
+// how many columns the letter that starts at `at` takes
+int ln_cols(String s, int at) { return ln_width_of(ln_code(s, at)); }
 
 int ln_span(String s, int from, int to) { int n = 0; int i = from; while i < to { n += ln_cols(s, i); i = ln_next(s, i); } return n; }
 
@@ -243,7 +282,7 @@ String read_prompt_line() {
         else if c == 12 { jout << "\x1b[2J\x1b[H"; ln_rows = 0; }   // Ctrl-L: a clean screen
         if c == 4 { if s.len == 0 { ln_leave = true; break; } continue; }
         if c == 127 || c == 8 {
-            if at > 0 { int p = ln_prev(s, at); String cut = s.slice(0, p); String rest = s.slice(at, s.len); s = cut + rest; at = p; }
+            if at > 0 { int p = ln_start(s, at - 1); String cut = s.slice(0, p); String rest = s.slice(at, s.len); s = cut + rest; at = p; }
         } else if c == 1 { at = 0; }
         else if c == 5 { at = s.len; }
         else if c == 21 { s = ""; at = 0; }
