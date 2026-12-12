@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.5.1 (2026-12-10)
 * **Fixed: `/load` of a source said nothing when the compiler was missing or the build failed.**
 * **Added: Tab completes file names after `/load`, `/boot`, `/dir`; the history is kept (~/.config/simucli/history); Ctrl-W, Ctrl-K, Ctrl-L.**
 * **Changed:** the repository is called `simu-cpu` (the project; a name that people can find, `simulator` is the name of thousands of projects); the program is still `simucli` and the engine folder is still `simu/`. The old addresses `github.com/C2k-studio/simu86`, `.../simucli` and `.../simulator` lead here.
