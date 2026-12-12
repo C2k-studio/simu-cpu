@@ -238,8 +238,6 @@ void sm_tg_put(i64 c) {
 }
 
 void sm_text_render() {
-    i64 bgr = 20;
-    i64 bgg = 10;
     for p in 0..(sm_tg_w * sm_tg_h) {
         sm_tg_pix[p * 4] = (char)20;
         sm_tg_pix[p * 4 + 1] = (char)10;
@@ -727,7 +725,6 @@ void sm_mmio_st(i64 addr, i64 v) {
         return;
     }
     if addr >= 0x0D000000 {
-        i64 hoff = addr - 0x0D000000;
         return;
     }
     if addr >= 0x0C000000 {
