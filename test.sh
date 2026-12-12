@@ -122,7 +122,7 @@ if [ "$(uname -m)" = x86_64 ] && [ -x /usr/bin/busybox ] && ! ldd /usr/bin/busyb
 fi
 # distro: add, list, login, remove (HOME is the scratch folder of the tests)
 if [ "$(uname -m)" = x86_64 ] && [ -x /usr/bin/busybox ] && ! ldd /usr/bin/busybox >/dev/null 2>&1; then
-    "$S" distro add tiny busybox >/dev/null && [ "$("$S" distro list)" = tiny ] && [ "$(echo uname | "$S" distro login tiny 2>/dev/null)" = Linux ] && "$S" distro remove tiny >/dev/null && [ -z "$("$S" distro list 2>/dev/null)" ] || { echo "simucli test: distro"; exit 1; }
+    "$S" distro add tiny busybox >/dev/null && [ "$("$S" distro list)" = tiny ] && [ "$("$S" login tiny -c 'x=5; echo $((x*x))' 2>/dev/null)" = 25 ] && [ "$(echo uname | "$S" distro login tiny 2>/dev/null)" = Linux ] && "$S" distro remove tiny >/dev/null && [ -z "$("$S" distro list 2>/dev/null)" ] || { echo "simucli test: distro"; exit 1; }
 fi
 # --root: the program sees the folder as /
 if [ "$(uname -m)" = x86_64 ]; then

@@ -1176,8 +1176,8 @@ void x86_step() {
     }
     else if op == 0x8d { x86_modrm(0); x86_setr(x86_mdreg, sz, x86_ea - (x86_seg * x86_fsbase), x86_rex); }
     else if op == 0x8f { x86_modrm(0); x86_rm_write(8, x86_pop()); }
-    else if op == 0x90 { }
-    else if op > 0x90 && op <= 0x97 { i64 n = (op & 7) | (x86_rexb << 3); i64 t = x86_getr(0, sz, x86_rex); x86_setr(0, sz, x86_getr(n, sz, x86_rex), x86_rex); x86_setr(n, sz, t, x86_rex); }
+    else if op == 0x90 && x86_rexb == 0 { }                        // nop, pause; with REX.B it is xchg rax, r8
+    else if op >= 0x90 && op <= 0x97 { i64 n = (op & 7) | (x86_rexb << 3); i64 t = x86_getr(0, sz, x86_rex); x86_setr(0, sz, x86_getr(n, sz, x86_rex), x86_rex); x86_setr(n, sz, t, x86_rex); }
     else if op == 0x98 {
         if sz == 8 { x86_r[0] = x86_sx(x86_r[0], 4); } else if sz == 4 { x86_r[0] = x86_sx(x86_r[0], 2) & 0xffffffff; } else { x86_setr(0, 2, x86_sx(x86_r[0], 1), 0); }
     }
