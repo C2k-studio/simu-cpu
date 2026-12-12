@@ -397,6 +397,21 @@ i64 x86_do_syscall() {
         if r >= 0 && a2 > 0 && a2 + 4 <= x86_gsize { x86_wr(a2, 4, st & 0xffffffff); }
         return r;
     }
+    // who the program is: root of its own folder; prctl has nothing to set
+    if nr == 102 || nr == 104 || nr == 105 || nr == 106 || nr == 107 || nr == 108 || nr == 157 { return 0; }
+    if nr == 110 { return 1; }                                 // getppid
+    if nr == 40 { return -38; }                                // sendfile: the program reads and writes instead
+    if nr == 201 {                                             // time
+        i64 t = Time::now_ms() / 1000;
+        if a1 > 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, t); }
+        return t;
+    }
+    if nr == 200 || nr == 234 { Sys::exit(134); }              // tkill, tgkill: the program ends itself (abort)
+    if nr == 7 {                                               // poll: every descriptor is ready (a read then waits by itself)
+        if a1 <= 0 || a2 < 0 || a2 > 64 || a1 + 8 * a2 > x86_gsize { return -14; }
+        for i = 0 < a2; i++ { x86_wr(a1 + 8 * i + 6, 2, x86_rd(a1 + 8 * i + 4, 2) & 5); }
+        return a2;
+    }
     if nr == 22 || nr == 293 {                                 // pipe, pipe2
         if a1 <= 0 || a1 + 8 > x86_gsize { return -14; }
         return Sys::pipe((void^)(x86_gm + a1));
@@ -449,6 +464,14 @@ i64 x86_do_syscall() {
         i64 r = Sys::call(SYS_STAT, dfd, x86_hpath(pp), (i64)@st, 0, 0, 0);
         if r < 0 { return r; }
         return 0;
+    }
+    if nr == 32 || (nr == 72 && (a2 == 0 || a2 == 1030)) {       // dup, fcntl F_DUPFD: the first free descriptor from a3 on
+        i64 n = 0;
+        if nr == 72 { n = a3; }
+        char st[160];
+        if Sys::fstat(a1, @st) < 0 { return -9; }
+        while n < 1024 && Sys::fstat(n, @st) >= 0 { n += 1; }
+        return Sys::dup2(a1, n);
     }
     if nr == 72 { return 0; }                                                                    // fcntl: nothing to change
     if nr == 79 {                                                                                // getcwd
@@ -963,6 +986,23 @@ bool x86_simd_op(i64 op2) {
         else if x86_pfxf2 == 1 { for i in 0..4 { x86_lane_put(i, 2, x86_lane_get(slo, shi, (imm >> (2 * i)) & 3, 2)); } }
         else { for i in 0..4 { x86_lane_put(4 + i, 2, x86_lane_get(slo, shi, 4 + ((imm >> (2 * i)) & 3), 2)); } }
         x86_xl[x86_mdreg] = x86_g_rl; x86_xh[x86_mdreg] = x86_g_rh;
+        return true;
+    }
+    if op2 == 0xc4 && x86_pfx66 == 1 {                                       // pinsrw: a 16-bit word into lane imm
+        x86_modrm(1);
+        i64 v = x86_rm_read(2) & 0xffff;
+        i64 k = x86_fetch8() & 7;
+        i64 sh = 16 * (k & 3);
+        if k < 4 { x86_xl[x86_mdreg] = (x86_xl[x86_mdreg] & ~(0xffff << sh)) | (v << sh); }
+        else { x86_xh[x86_mdreg] = (x86_xh[x86_mdreg] & ~(0xffff << sh)) | (v << sh); }
+        return true;
+    }
+    if op2 == 0xc5 && x86_pfx66 == 1 {                                       // pextrw
+        x86_modrm(1);
+        i64 k = x86_fetch8() & 7;
+        i64 half = x86_xl[x86_mdrm];
+        if k >= 4 { half = x86_xh[x86_mdrm]; }
+        x86_setr(x86_mdreg, 4, (half >> (16 * (k & 3))) & 0xffff, x86_rex);
         return true;
     }
     if op2 == 0xd7 && x86_pfx66 == 1 {                                       // pmovmskb

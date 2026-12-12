@@ -741,7 +741,9 @@ void help() {
     jout << "  --regs        registers at the end\n";
     jout << "  --stats       a report at the end\n";
     jout << "  --boot        the empty machine\n";
-    jout << "  x86-64: --count --time --no-env\n\n";
+    jout << "  x86-64: --count --time --no-env\n";
+    jout << "  --root DIR    DIR is / for it\n";
+    jout << "  login DIR     shell of a Linux dir\n\n";
     jout << "Examples:\n";
     jout << "  simucli demo\n";
     jout << "  simucli prog.jex\n";
@@ -895,6 +897,17 @@ i64 main() {
         return x86_cli("trace", a, 2);
     }
     if c == "run" || c == "boot" || c == "stats" { stats = c == "stats"; m_boot = c == "boot"; at = 2; }
+    if c == "login" {                                              // login FOLDER: the shell of a Linux folder (busybox and the like)
+        if a.len < 3 { jerr << "simucli: login needs a folder that has /bin/sh (simucli help)\n"; return 2; }
+        String folder = real_path(a[2] + "");
+        if !Fs::exists(folder + "/bin/sh") { jerr << "simucli: " << folder << "/bin/sh is not there (a folder with a static x86-64 busybox as bin/sh)\n"; return 1; }
+        String[] l = arr(8);
+        l.push(a[0] + ""); l.push("run"); l.push("--root"); l.push(folder + ""); l.push("/bin/sh");
+        for i = 3 < a.len; i++ { l.push(a[i] + ""); }
+        x86_rooted = true; x86_root = folder + "";
+        Sys::chdir(x86_root.c());
+        return x86_cli("run", l, 4);
+    }
     if c != "boot" && c != "demo" {                                // an x86-64 program (the file tells): the x86-64 core runs it
         i64 pi = at;
         String root = "";

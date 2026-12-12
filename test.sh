@@ -115,6 +115,11 @@ if [ "$(uname -m)" = x86_64 ]; then
     mkdir -p "$T/f/bin"
     "$JCMP" -target x64 "$(dirname "$0")/tests/fork.jex" -o "$T/f/bin/t" && "$S" run --root "$T/f" /bin/t > "$T/o" 2>/dev/null; grep -qx "child code 3" "$T/o" && grep -qx "second program got hello" "$T/o" && grep -qx "second code 7" "$T/o" || { echo "simucli test: processes"; exit 1; }
 fi
+# login: the shell of a folder that holds a static busybox (skipped when this machine has none)
+if [ "$(uname -m)" = x86_64 ] && [ -x /usr/bin/busybox ] && ! ldd /usr/bin/busybox >/dev/null 2>&1; then
+    mkdir -p "$T/l/bin" "$T/l/etc"; for a in sh ls cat; do cp /usr/bin/busybox "$T/l/bin/$a"; done; echo in-login > "$T/l/etc/msg"
+    printf "cat /etc/msg\necho bye | cat\nexit 3\n" | { rc=0; "$S" login "$T/l" > "$T/o" 2>/dev/null || rc=$?; echo "code $rc" >> "$T/o"; }; grep -qx "in-login" "$T/o" && grep -qx "bye" "$T/o" && grep -qx "code 3" "$T/o" || { cat "$T/o"; echo "simucli test: login"; exit 1; }
+fi
 # --root: the program sees the folder as /
 if [ "$(uname -m)" = x86_64 ]; then
     mkdir -p "$T/r/etc" "$T/r/bin"; echo inside-the-root > "$T/r/etc/os-release"
