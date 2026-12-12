@@ -283,6 +283,21 @@ i64 win_attr(i64 name, i64 data) {
 
 i64 win_done(bool ok) { if ok { return 1; } win_lasterr = 2; return 0; }
 
+// the calls for time and folders, apart from win_call: true when fn is one of them, the result in win_tfr
+i64 win_tfr;
+bool win_tf(String fn, i64 a1, i64 a2, i64 a3) {
+    win_tfr = 0;
+    if win_same(fn, "GetSystemTimeAsFileTime") { if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, win_filetime()); } return true; }
+    if win_same(fn, "QueryPerformanceCounter") { win_tfr = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, Time::now_ms() * 10000); win_tfr = 1; } return true; }
+    if win_same(fn, "QueryPerformanceFrequency") { win_tfr = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, 10000000); win_tfr = 1; } return true; }
+    if win_same(fn, "Sleep") { Time::sleep_ms(a1 & 0xffffffff); return true; }
+    if win_same(fn, "GetFileAttributesExW") { win_tfr = win_attr(a1, a3); return true; }
+    if win_same(fn, "CreateDirectoryW") { win_tfr = win_done(Dir::make(win_wpath(a1)).is_ok()); return true; }
+    if win_same(fn, "RemoveDirectoryW") { win_tfr = win_done(Dir::remove(win_wpath(a1)).is_ok()); return true; }
+    if win_same(fn, "MoveFileExW") { win_tfr = win_done(Fs::rename(win_wpath(a1), win_wpath(a2)).is_ok()); return true; }
+    return false;
+}
+
 // the program called a function through the import table: answer it, then return to the caller (the way of `ret`)
 void win_call() {
     i64 k = (x86_rip - win_hook()) / 16;
@@ -352,14 +367,7 @@ void win_call() {
     else if win_same(fn, "GetCommandLineW") { ret = win_cmdline(); }
     else if win_same(fn, "MultiByteToWideChar") { ret = win_widen(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
     else if win_same(fn, "WideCharToMultiByte") { ret = win_narrow(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
-    else if win_same(fn, "GetSystemTimeAsFileTime") { if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, win_filetime()); } }
-    else if win_same(fn, "QueryPerformanceCounter") { ret = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, Time::now_ms() * 10000); ret = 1; } }
-    else if win_same(fn, "QueryPerformanceFrequency") { ret = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, 10000000); ret = 1; } }
-    else if win_same(fn, "Sleep") { Time::sleep_ms(a1 & 0xffffffff); }
-    else if win_same(fn, "GetFileAttributesExW") { ret = win_attr(a1, a3); }
-    else if win_same(fn, "CreateDirectoryW") { ret = win_done(Dir::make(win_wpath(a1)).is_ok()); }
-    else if win_same(fn, "RemoveDirectoryW") { ret = win_done(Dir::remove(win_wpath(a1)).is_ok()); }
-    else if win_same(fn, "MoveFileExW") { ret = win_done(Fs::rename(win_wpath(a1), win_wpath(a2)).is_ok()); }
+    else if win_tf(fn, a1, a2, a3) { ret = win_tfr; }          // time and folders
     else if win_same(fn, "CreateFile2") { ret = win_open(a1, a2, a4); }
     else if win_same(fn, "SetFilePointerEx") {                      // (handle, offset, &position, whence)
         i64 fd = a1 - 0x100;
