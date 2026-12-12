@@ -105,6 +105,8 @@ if command -v python3 >/dev/null 2>&1; then
     python3 "$OLDPWD/tests/make_pe.py" "$T/w0.exe" 'ok\n' 0 && "$S" run "$T/w0.exe" > o 2>&1 && grep -qx "ok" o || bad "a windows program that ends with 0"
     "$S" info "$T/w.exe" > o 2>&1; grep -q "x86-64" o || bad "info of a windows program"
     printf '#import <stdlib>\nfn main() { jout << "hi " << 6*7 << "\\n"; return 3; }\n' > h.jex; rc=0; "$JCMP" -target win64 h.jex -o h.exe && { "$S" run h.exe > o 2>&1 || rc=$?; }; [ $rc = 3 ] && grep -q "hi 42" o || bad "a program of jexcmp for Windows runs"
+    # files and arguments of a Windows program
+    printf '#import <stdlib>\nfn main() { for i = 1 < argc(); i++ { jout << (char^)arg(i) << "|"; } if Fs::write_text("t.txt", "line one\\n").is_err() { return 1; } Result<String, Error> r = Fs::read_text("t.txt"); if r.is_ok() { jout << r.unwrap(); } return 0; }\n' > f.jex; "$JCMP" -target win64 f.jex -o f.exe && "$S" run f.exe aa "b c" > o 2>&1; grep -qx "aa|b c|line one" o || bad "files and arguments of a program for Windows"
 fi
 cd "$OLDPWD" 2>/dev/null || true
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"

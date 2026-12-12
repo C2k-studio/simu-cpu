@@ -135,13 +135,127 @@ bool win_one(String fn) {
     if win_same(fn, "AddVectoredExceptionHandler") { return true; }
     if win_same(fn, "SetConsoleOutputCP") { return true; }
     if win_same(fn, "SetConsoleMode") { return true; }
-    if win_same(fn, "CloseHandle") { return true; }
     return false;
 }
 bool win_zero(String fn) {
     if win_same(fn, "GetConsoleMode") { return true; }
     if win_same(fn, "GetEnvironmentVariableW") { return true; }
     return false;
+}
+
+// the files the program opened (only these may be read, written and closed by it) and the words after the program
+bool win_fd[1024];
+String[] win_args;
+i64 win_args_from;
+
+bool win_may(i64 fd) { if fd >= 0 && fd <= 2 { return true; } if fd < 0 || fd >= 1024 { return false; } return win_fd[fd]; }
+
+// a UTF-16 path of the guest -> UTF-8, with '/' for '\'
+String win_wpath(i64 a) {
+    String s = "";
+    i64 n = 0;
+    while n < 1024 && a >= 0 && a + 2 * n + 4 < x86_gsize {
+        i64 c = x86_rd(a + 2 * n, 2);
+        if c == 0 { break; }
+        n += 1;
+        if c >= 0xd800 && c < 0xdc00 { c = 0x10000 + ((c - 0xd800) << 10) + (x86_rd(a + 2 * n, 2) - 0xdc00); n += 1; }
+        if c == 92 { c = '/'; }
+        char b = 0;
+        if c < 128 { b = c; s = s + b; }
+        else if c < 0x800 { b = 0xc0 | (c >> 6); s = s + b; b = 0x80 | (c & 63); s = s + b; }
+        else if c < 0x10000 { b = 0xe0 | (c >> 12); s = s + b; b = 0x80 | ((c >> 6) & 63); s = s + b; b = 0x80 | (c & 63); s = s + b; }
+        else { b = 0xf0 | (c >> 18); s = s + b; b = 0x80 | ((c >> 12) & 63); s = s + b; b = 0x80 | ((c >> 6) & 63); s = s + b; b = 0x80 | (c & 63); s = s + b; }
+    }
+    return s;
+}
+
+// CreateFile2(name, access, share, disposition): the flags of open
+i64 win_open(i64 name, i64 access, i64 how) {
+    i64 flags = 0;
+    bool w = (access & 0x40000000) != 0 || (access & 4) != 0;
+    bool r = (access & 0x80000000) != 0;
+    if w { flags = 1; }
+    if w && r { flags = 2; }
+    if (access & 4) != 0 { flags = flags | 1024; }
+    how = how & 0xffffffff;
+    if how == 1 { flags = flags | 64 | 128; }
+    if how == 2 { flags = flags | 64 | 512; }
+    if how == 4 { flags = flags | 64; }
+    if how == 5 { flags = flags | 512; }
+    String path = win_wpath(name);
+    i64 fd = Sys::open((char^)(path + ""), flags, 420);
+    if fd < 0 { return -1; }
+    if fd >= 1024 { Sys::close(fd); return -1; }
+    win_fd[fd] = true;
+    return 0x100 + fd;
+}
+
+// the command line (UTF-16, bytes as they are): the program, then the words after it, each in quotes
+i64 win_cmdline() {
+    i64 at = x86_mmap_next; x86_mmap_next += 65536;
+    i64 n = 0;
+    x86_wr(at, 2, 'a'); n = 1;
+    for i = win_args_from < win_args.len; i++ {
+        String a = win_args[i] + "";
+        if n + a.len + 4 > 32000 { break; }
+        x86_wr(at + 2 * n, 2, ' '); n += 1;
+        x86_wr(at + 2 * n, 2, '"'); n += 1;
+        for k = 0 < a.len; k++ { x86_wr(at + 2 * n, 2, a[k] & 255); n += 1; }
+        x86_wr(at + 2 * n, 2, '"'); n += 1;
+    }
+    x86_wr(at + 2 * n, 2, 0);
+    return at;
+}
+
+// MultiByteToWideChar (UTF-8): (code page, flags, source, bytes or -1, dest, room in units) -> units; room 0: only count
+i64 win_widen(i64 src, i64 len, i64 dst, i64 room) {
+    len = len & 0xffffffff; room = room & 0xffffffff;
+    if len == 0xffffffff { len = 0; while src + len < x86_gsize && x86_gm[src + len] != 0 { len += 1; } len += 1; }
+    if src < 0 || src + len > x86_gsize || dst < 0 || dst + 2 * room > x86_gsize { return 0; }
+    i64 n = 0;
+    i64 i = 0;
+    while i < len {
+        i64 c = x86_gm[src + i] & 255;
+        i64 more = 0;
+        if c >= 0xf0 { c = c & 7; more = 3; } else if c >= 0xe0 { c = c & 15; more = 2; } else if c >= 0xc0 { c = c & 31; more = 1; }
+        i += 1;
+        for k = 0 < more; k++ { if i < len { c = (c << 6) | (x86_gm[src + i] & 63); i += 1; } }
+        if c >= 0x10000 {
+            if room != 0 { if n + 2 > room { return 0; } x86_wr(dst + 2 * n, 2, 0xd800 + ((c - 0x10000) >> 10)); x86_wr(dst + 2 * n + 2, 2, 0xdc00 + ((c - 0x10000) & 1023)); }
+            n += 2;
+        } else {
+            if room != 0 { if n + 1 > room { return 0; } x86_wr(dst + 2 * n, 2, c); }
+            n += 1;
+        }
+    }
+    return n;
+}
+
+// WideCharToMultiByte (UTF-8): (source, units or -1, dest, room in bytes) -> bytes; room 0: only count
+i64 win_narrow(i64 src, i64 len, i64 dst, i64 room) {
+    len = len & 0xffffffff; room = room & 0xffffffff;
+    if len == 0xffffffff { len = 0; while src + 2 * len + 2 <= x86_gsize && x86_rd(src + 2 * len, 2) != 0 { len += 1; } len += 1; }
+    if src < 0 || src + 2 * len > x86_gsize || dst < 0 || dst + room > x86_gsize { return 0; }
+    i64 n = 0;
+    i64 i = 0;
+    while i < len {
+        i64 c = x86_rd(src + 2 * i, 2);
+        i += 1;
+        if c >= 0xd800 && c < 0xdc00 && i < len { c = 0x10000 + ((c - 0xd800) << 10) + (x86_rd(src + 2 * i, 2) - 0xdc00); i += 1; }
+        i64 k = 1;
+        if c >= 0x10000 { k = 4; } else if c >= 0x800 { k = 3; } else if c >= 128 { k = 2; }
+        if room != 0 {
+            if n + k > room { return 0; }
+            if k == 1 { x86_gm[dst + n] = c; }
+            else {
+                i64 lead = 0xc0; if k == 3 { lead = 0xe0; } if k == 4 { lead = 0xf0; }
+                x86_gm[dst + n] = lead | (c >> (6 * (k - 1)));
+                for j = 1 < k; j++ { x86_gm[dst + n + j] = 0x80 | ((c >> (6 * (k - 1 - j))) & 63); }
+            }
+        }
+        n += k;
+    }
+    return n;
 }
 
 // the program called a function through the import table: answer it, then return to the caller (the way of `ret`)
@@ -182,7 +296,7 @@ void win_call() {
     } else if f_write || f_read {   // (handle, buffer, count, &done, overlapped)
         i64 fd = a1 - 0x100;
         i64 want = a3 & 0xffffffff;
-        if fd < 0 || fd > 2 || a2 < 0 || a2 + want > x86_gsize { ret = 0; }
+        if !win_may(fd) || a2 < 0 || a2 + want > x86_gsize { ret = 0; }
         else {
             i64 got = 0;
             if f_write { got = Sys::write(fd, (void^)(x86_gm + a2), want); }
@@ -198,6 +312,11 @@ void win_call() {
         if len <= 0 || x86_mmap_next + len > x86_gsize - 0x1000000 { ret = 0; }
         else { ret = x86_mmap_next; x86_mmap_next += len; }
     } else if win_same(fn, "VirtualFree") { ret = 1; }
+    else if win_same(fn, "CloseHandle") {
+        i64 fd = a1 - 0x100;
+        if fd > 2 && win_may(fd) { Sys::close(fd); win_fd[fd] = false; }
+        ret = 1;
+    }
     else if win_one(fn) { ret = 1; }                              // the start of a program of jexcmp: nothing to set up here
     else if win_zero(fn) { ret = 0; }
     else if win_same(fn, "GetEnvironmentStringsW") {                // no variables: two zeros
@@ -205,11 +324,20 @@ void win_call() {
         x86_wr(at, 4, 0);
         ret = at;
     }
-    else if win_same(fn, "GetCommandLineW") {                      // the name of the program only (UTF-16), in a page of its own
-        i64 at = x86_mmap_next; x86_mmap_next += 4096;
-        x86_wr(at, 2, 'a'); x86_wr(at + 2, 2, 0);
-        ret = at;
-    } else {
+    else if win_same(fn, "GetCommandLineW") { ret = win_cmdline(); }
+    else if win_same(fn, "MultiByteToWideChar") { ret = win_widen(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
+    else if win_same(fn, "WideCharToMultiByte") { ret = win_narrow(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
+    else if win_same(fn, "CreateFile2") { ret = win_open(a1, a2, a4); }
+    else if win_same(fn, "SetFilePointerEx") {                      // (handle, offset, &position, whence)
+        i64 fd = a1 - 0x100;
+        ret = 0;
+        if fd > 2 && win_may(fd) {
+            i64 p = Sys::lseek(fd, a2, a4 & 0xffffffff);
+            if p >= 0 { ret = 1; if a3 != 0 { x86_wr(a3, 8, p); } }
+        }
+    }
+    else if win_same(fn, "DeleteFileW") { ret = 0; if Fs::remove(win_wpath(a1)).is_ok() { ret = 1; } }
+    else {
         jerr << "simucli: the program calls " << name << ": not provided yet (simucli answers ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
         x86_running = 0; x86_exit_code = 127; return;
     }
