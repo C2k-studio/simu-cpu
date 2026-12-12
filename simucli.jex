@@ -44,6 +44,7 @@ String cfg_dir() {
 
 void cfg_defaults() {
     set_name = arr(12); set_val = arr(12); set_help = arr(12);
+    cfg_one("target", "auto", "auto | virt | arm64 | x86-64 (virt: the empty ARM64 machine)");
     cfg_one("cpu", "auto", "auto | arm64 | x86-64 (auto: the file tells)");
     cfg_one("ram", "64", "MB of the empty machine, 1..1024");
     cfg_one("limit", "0", "stop after N instructions, 0 none");
@@ -87,6 +88,11 @@ i64 number_of(String s, bool^ ok) {
 String cfg_wrong(String name, String v) {
     bool ok = false;
     i64 n = number_of(v + "", @ok);
+    if name == "target" {
+        if v == "arm32" { return "arm32 is not supported yet (simucli itself runs on ARM32; it does not simulate it)"; }
+        if v == "auto" || v == "virt" || v == "arm64" || v == "x86-64" { return ""; }
+        return "target is auto, virt, arm64 or x86-64";
+    }
     if name == "cpu" { if v == "auto" || v == "arm64" || v == "x86-64" { return ""; } return "cpu is auto, arm64 or x86-64"; }
     if name == "ram" { if ok && n >= 1 && n <= 1024 { return ""; } return "ram is a number of MB from 1 to 1024"; }
     if name == "limit" { if ok { return ""; } return "limit is a number (0: no limit)"; }
@@ -139,7 +145,8 @@ void cfg_show() {
 // the ready choices of a setting (empty: any value is typed)
 String[] cfg_choices(String name) {
     String[] c = arr(8);
-    if name == "ram" { c.push("64"); c.push("128"); c.push("256"); c.push("512"); c.push("1024"); }
+    if name == "target" { c.push("auto"); c.push("virt"); c.push("arm64"); c.push("x86-64"); }
+    else if name == "ram" { c.push("64"); c.push("128"); c.push("256"); c.push("512"); c.push("1024"); }
     else if name == "cpu" { c.push("auto"); c.push("arm64"); c.push("x86-64"); }
     else if name == "regs" { c.push("changed"); c.push("all"); }
     else if name == "base" { c.push("hex"); c.push("dec"); }
@@ -604,6 +611,9 @@ void help() {
     jout << "  /reset        start again\n";
     jout << "  /info         what is loaded\n";
     jout << "  /demo         try it now\n";
+    jout << "  /target [T]   which machine\n";
+    jout << "  /ram [MB]     memory\n";
+    jout << "  /ext          devices\n";
     jout << "  /config       settings\n";
     jout << "  /set N [V]    change (no V: pick)\n";
     jout << "  /defaults     forget settings\n";
@@ -624,6 +634,18 @@ bool need() {
     return true;
 }
 
+// the devices of the empty machine (they are always there; choosing them comes later)
+void show_ext() {
+    jout << "devices of the virt machine:\n";
+    jout << "  serial   PL011 at 0x09000000\n";
+    jout << "  gic      GICv2 and the timer\n";
+    jout << "  disk     simple disk 0x09200000\n";
+    jout << "  screen   picture and keyboard\n";
+    jout << "  touch    touch and time\n";
+    jout << "  virtio   32 empty slots\n";
+    jout << "not yet: virtio-blk, net, sound\n";
+}
+
 // one line of the prompt; false: leave
 bool command(String line) {
     String[] w = arr(8);
@@ -636,7 +658,8 @@ bool command(String line) {
     if c == "help" || c.len == 0 { help(); }
     else if c == "load" || c == "boot" {
         if w.len < 2 { jout << "/" << c << " FILE\n"; return true; }
-        m_boot = c == "boot";
+        bool virt = cfg("target") == "virt";
+        m_boot = c == "boot" || virt;
         m_args = arr(4);
         for i in 1..w.len { m_args.push(w[i] + ""); }
         if open_program(w[1] + "") { say_loaded(); }
@@ -687,6 +710,18 @@ bool command(String line) {
         }
     }
     else if c == "info" { info(); }
+    else if c == "target" || c == "ram" {
+        if w.len < 2 { cfg_pick(c + ""); }
+        else {
+            bool done = cfg_set(c + "", w[1] + "");
+            if done && c == "target" && w[1] != "auto" {
+                String cpu = "arm64";
+                if w[1] == "x86-64" { cpu = "x86-64"; }
+                cfg_set("cpu", cpu + "");
+            }
+        }
+    }
+    else if c == "ext" { show_ext(); }
     else if c == "config" { cfg_show(); }
     else if c == "set" {
         if w.len < 2 { jout << "/set NAME [VALUE]    (/config shows the names; without a value you choose from a list)\n"; }

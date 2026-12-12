@@ -44,21 +44,6 @@ int ln_cols(String s, int at) {
 
 int ln_span(String s, int from, int to) { int n = 0; int i = from; while i < to { n += ln_cols(s, i); i = ln_next(s, i); } return n; }
 
-// one row: the part of the line round the cursor
-int ln_draw(String s, int at) {
-    int room = ln_width() - 9;
-    int from = 0;
-    while ln_span(s, from, at) > room { from = ln_next(s, from); }
-    int to = at;
-    while to < s.len && ln_span(s, from, ln_next(s, to)) <= room { to = ln_next(s, to); }
-    String shown = s.slice(from, to);
-    jout << "\rsimucli> " << shown << "\x1b[J\r";
-    int right = 8 + ln_span(s, from, at);
-    if right > 0 { jout << "\x1b[" << right << "C"; }
-    Sys::write(1, null, 0);
-    return right;
-}
-
 // the commands of the prompt that begin with `/`: name, what it does ("name+" when it takes a word after it)
 String[] ln_cmds() {
     String[] c = arr(32);
@@ -78,6 +63,9 @@ String[] ln_cmds() {
     c.push("/pwd|where am I");
     c.push("/config|the settings");
     c.push("/set+|NAME VALUE: change one");
+    c.push("/target+|choose the machine");
+    c.push("/ram+|memory of the machine");
+    c.push("/ext|devices of the machine");
     c.push("/defaults|forget the settings");
     c.push("/help|what the commands do");
     c.push("/exit|leave");
@@ -88,7 +76,13 @@ String[] ln_cmds() {
 String[] ln_match(String s) {
     String[] all = ln_cmds();
     String[] m = arr(24);
-    if s.len == 0 || s[0] != '/' || s.find(" ") >= 0 { return m; }
+    if s.len == 0 || s[0] != '/' { return m; }
+    if s.find(" ") >= 0 {
+        ln_values(m, s, "/target ", "auto=the file tells,virt=empty ARM64 machine,arm64=Linux ARM64 program,x86-64=x86-64 program,arm32=not supported yet");
+        ln_values(m, s, "/ram ", "64=MB,128=MB,256=MB,512=MB,1024=MB");
+        ln_values(m, s, "/set ", "target=which machine,ram=MB,cpu=CPU of the program,limit=instructions,regs=changed | all,base=hex | dec,color=on | off,report=on | off,compiler=for .jex files");
+        return m;
+    }
     for i in 0..all.len {
         String e = all[i] + "";
         if e.starts_with(s) { m.push(e); }
@@ -103,26 +97,45 @@ String ln_name_of(String entry) {
     return nm;
 }
 
-// the list under the prompt row (at most 6 rows); the cursor comes back to the row and the column `right`
-void ln_menu(String[] m, int sel, int right) {            // right after ln_draw, which cleared below the row
+// the list (at most 6 rows) ABOVE the prompt row, then the prompt row with the part of the line round the cursor
+int ln_rows;                          // the rows of the list that are on the screen now
+
+void ln_draw(String s, int at, String[] m, int sel) {
+    int w = ln_width();
+    jout << "\r";
+    if ln_rows > 0 { jout << "\x1b[" << ln_rows << "A"; }
+    jout << "\x1b[J";
     int n = m.len;
     if n > 6 { n = 6; }
     int first = 0;
     if sel >= 6 { first = sel - 5; }
-    int w = ln_width();
     for k in 0..n {
         String e = m[first + k] + "";
         int bar = e.find("|");
-        String nm = ln_name_of(e);
-        String desc = e.slice(bar + 1, e.len);
-        String row = nm + "  " + desc;
+        String row = ln_name_of(e) + "  " + e.slice(bar + 1, e.len);
         if row.len > w - 3 { row = row.slice(0, w - 3); }
-        if first + k == sel { jout << "\r\n\x1b[7m " << row << "\x1b[0m"; } else { jout << "\r\n " << row; }
+        if first + k == sel { jout << "\x1b[7m " << row << "\x1b[0m\r\n"; } else { jout << " " << row << "\r\n"; }
     }
-    if n > 0 { jout << "\x1b[" << n << "A"; }
-    jout << "\r";
-    if right > 0 { jout << "\x1b[" << right << "C"; }
+    ln_rows = n;
+    int room = w - 10;                                          // "simucli> " is 9 columns
+    int from = 0;
+    while ln_span(s, from, at) > room { from = ln_next(s, from); }
+    int to = at;
+    while to < s.len && ln_span(s, from, ln_next(s, to)) <= room { to = ln_next(s, to); }
+    String shown = s.slice(from, to);
+    int right = 9 + ln_span(s, from, at);
+    jout << "simucli> " << shown << "\r\x1b[" << right << "C";
     Sys::write(1, null, 0);
+}
+
+// the values that a command takes: shown when its name and a space are typed
+void ln_values(String[] m, String s, String cmd, String list) {
+    String[] v = list.split(",");
+    for i in 0..v.len {
+        int c = v[i].find("=");
+        String full = cmd + v[i].slice(0, c);
+        if full.starts_with(s) && full != s { m.push(full + "|" + v[i].slice(c + 1, v[i].len)); }
+    }
 }
 
 int ln_byte() { char b[2]; i64 n = Sys::read(0, @b, 1); if n <= 0 { return -1; } return b[0] & 255; }
@@ -143,7 +156,8 @@ String read_prompt_line() {
     int pick = ln_history.len;
     bool warned = false;
     int sel = 0;
-    int right0 = ln_draw(s, at);
+    ln_rows = 0;
+    ln_draw(s, at, ln_match(s), 0);
     while true {
         int c = ln_byte();
         if c < 0 { ln_leave = true; break; }
@@ -151,8 +165,10 @@ String read_prompt_line() {
             if warned { ln_leave = true; break; }
             warned = true;
             s = ""; at = 0;
+            ln_draw(s, at, ln_match(s), 0);
             jout << "\r\x1b[K(Ctrl-C again to leave)\r\n";
-            ln_draw(s, at);
+            ln_rows = 0;
+            ln_draw(s, at, ln_match(s), 0);
             continue;
         }
         warned = false;
@@ -163,15 +179,15 @@ String read_prompt_line() {
             // a part of a command (/mo): Enter completes it from the list; a whole command is sent
             bool whole = false;
             for q in 0..menu.len { if ln_name_of(menu[q] + "") == s { whole = true; } }
-            if menu.len > 0 && !whole {
+            // a value that was typed (`/ram 100`) is sent as it is; Tab takes the one from the list
+            bool typed_value = s.find(" ") >= 0 && !s.ends_with(" ");
+            if menu.len > 0 && !whole && !typed_value {
                 String chosen = menu[sel] + "";
                 s = ln_name_of(chosen);
                 if chosen.find("+|") >= 0 { s = s + " "; }
                 at = s.len;
-                ln_draw(s, at);
-                right0 = ln_draw(s, at);
-                String[] again = ln_match(s);
-                ln_menu(again, 0, right0);
+                sel = 0;
+                ln_draw(s, at, ln_match(s), 0);
                 continue;
             }
             break;
@@ -182,8 +198,7 @@ String read_prompt_line() {
             if chosen2.find("+|") >= 0 { s = s + " "; }
             at = s.len;
             sel = 0;
-            right0 = ln_draw(s, at);
-            ln_menu(ln_match(s), 0, right0);
+            ln_draw(s, at, ln_match(s), 0);
             continue;
         }
         if c == 4 { if s.len == 0 { ln_leave = true; break; } continue; }
@@ -224,13 +239,12 @@ String read_prompt_line() {
             at += one.len;
         }
         if s != prev_s { sel = 0; }
-        right0 = ln_draw(s, at);
         String[] shown_menu = ln_match(s);
         if sel >= shown_menu.len { sel = 0; }
-        if shown_menu.len > 0 { ln_menu(shown_menu, sel, right0); }
-        // no clearing here: the cursor may stand inside the line, and clearing from it would take the letters on its right
+        ln_draw(s, at, shown_menu, sel);
     }
-    ln_draw(s, s.len);                            // the whole line stays on the screen; the list below it goes
+    String[] none = arr(1);
+    ln_draw(s, s.len, none, 0);                   // the whole line stays on the screen; the list above it goes
     ln_raw(@old, false);
     jout << nl;
     if s.len > 0 && !ln_leave { ln_history.push(s + ""); }

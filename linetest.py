@@ -43,6 +43,7 @@ def check(what, want):
 def send(b): os.write(fd, b); pump()
 pump(1.5)
 send(b'abcdef');                 check('typing', prompt + ' abcdef')
+if x != len(prompt) + 1 + 6: print('FAIL cursor after typing: column %d, wanted %d' % (x, len(prompt) + 7)); sys.exit(1)
 send(b'\x1b[D\x1b[D\x1b[D');     check('three times left', prompt + ' abcdef')
 send(b'\x1b[H');                 check('Home', prompt + ' abcdef')
 send(b'X');                      check('typing at the start', prompt + ' Xabcdef')
