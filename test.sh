@@ -110,6 +110,11 @@ if command -v python3 >/dev/null 2>&1; then
     "$JCMP" -target win64 "$OLDPWD/tests/win_dirs.jex" -o d.exe && "$S" run d.exe > o 2>&1; grep -qx "slept dir exists 3 removed" o || bad "time and folders of a program for Windows"
 fi
 cd "$OLDPWD" 2>/dev/null || true
+# processes: fork, a pipe, wait and execve inside the x86-64 core
+if [ "$(uname -m)" = x86_64 ]; then
+    mkdir -p "$T/f/bin"
+    "$JCMP" -target x64 "$(dirname "$0")/tests/fork.jex" -o "$T/f/bin/t" && "$S" run --root "$T/f" /bin/t > "$T/o" 2>/dev/null; grep -qx "child code 3" "$T/o" && grep -qx "second program got hello" "$T/o" && grep -qx "second code 7" "$T/o" || { echo "simucli test: processes"; exit 1; }
+fi
 # --root: the program sees the folder as /
 if [ "$(uname -m)" = x86_64 ]; then
     mkdir -p "$T/r/etc" "$T/r/bin"; echo inside-the-root > "$T/r/etc/os-release"

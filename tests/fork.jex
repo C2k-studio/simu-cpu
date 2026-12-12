@@ -1,0 +1,26 @@
+#import <stdlib>
+fn main() {
+    if argc() > 1 { jout << "second program got " << (char^)arg(1) << "\n"; return 7; }
+    i64 fds = 0;
+    Sys::pipe((void^)@fds);
+    i64 rfd = fds & 4294967295;
+    i64 wfd = fds >> 32;
+    i64 child = Sys::fork();
+    if child == 0 { Sys::write(wfd, (void^)"from the child\n", 15); Sys::exit(3); }
+    char buf[64];
+    i64 n = Sys::read(rfd, @buf, 63);
+    i64 st = 0;
+    Sys::wait(child, @st);
+    if n == 15 { Sys::write(1, @buf, n); }
+    jout << "child code " << ((st >> 8) & 255) << "\n";
+    i64 c2 = Sys::fork();
+    if c2 == 0 {
+        char^ av[3];
+        av[0] = "/bin/t"; av[1] = "hello"; av[2] = null;
+        Sys::execve("/bin/t", (void^)@av, null);
+        Sys::exit(99);
+    }
+    Sys::wait(c2, @st);
+    jout << "second code " << ((st >> 8) & 255) << "\n";
+    return 0;
+}

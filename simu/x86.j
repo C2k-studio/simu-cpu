@@ -298,6 +298,39 @@ i64 x86_hpath(i64 p) {
     return (i64)@x86_hbuf;
 }
 
+// execve(path, argv): another program takes this place, in fresh memory
+i64 x86_exec(i64 pathp, i64 argv) {
+    if pathp <= 0 || pathp >= x86_gsize || argv <= 0 || argv + 8 > x86_gsize { return -14; }
+    String[] args = arr(8);
+    while args.len < 256 && argv + 8 * args.len + 8 <= x86_gsize {
+        i64 p = x86_rd(argv + 8 * args.len, 8);
+        if p <= 0 || p >= x86_gsize { break; }
+        String one = "";
+        i64 n = 0;
+        while p + n < x86_gsize && x86_gm[p + n] != 0 && n < 4096 { one = one + x86_gm[p + n]; n += 1; }
+        args.push(one + "");
+    }
+    String path = "";
+    char^ h = (char^)x86_hpath(pathp);
+    i64 k = 0;
+    while h[k] != 0 && k < 4096 { path = path + h[k]; k += 1; }
+    // look before the old program is thrown away
+    i64 fd = Sys::open(path.c(), 0, 0);
+    if fd < 0 { return -2; }
+    char head[20];
+    i64 got = Sys::read(fd, @head, 20);
+    Sys::close(fd);
+    if got < 20 || head[0] != 127 || head[1] != 'E' || head[4] != 2 || head[16] != 2 || head[18] != 0x3e { return -8; }   // a static x86-64 program only
+    if args.len == 0 { args.push(path + ""); }
+    Sys::munmap((void^)x86_gm, x86_gsize);
+    x86_gm = (char^)Sys::mmap(x86_gsize);
+    if x86_gm == null { Sys::exit(127); }
+    for i = 0 < 16; i++ { x86_r[i] = 0; }
+    if x86_load_elf(path + "", args, 0) == 0 { Sys::exit(127); }
+    x86_pc = x86_rip;                                  // the instruction that called us commits x86_pc
+    return 0;
+}
+
 i64 x86_do_syscall() {
     i64 nr = x86_r[0];
     i64 a1 = x86_r[7]; i64 a2 = x86_r[6]; i64 a3 = x86_r[2]; i64 a4 = x86_r[10];
@@ -349,7 +382,26 @@ i64 x86_do_syscall() {
         x86_wr(a2 + 8, 8, (ms % 1000) * 1000000);
         return 0;
     }
-    if nr == 39 || nr == 186 { return 4242; }                 // getpid, gettid
+    if nr == 39 || nr == 186 { return Sys::getpid(); }         // getpid, gettid
+    // processes: a child of the program is a child of simucli itself (the system copies the memory of both)
+    if nr == 56 || nr == 57 || nr == 58 {                      // clone, fork, vfork
+        if nr == 56 && (a1 & 0x10000) != 0 { return -38; }     // a thread: not here yet
+        i64 child = Sys::fork();
+        if child == 0 && nr == 56 && a2 != 0 { x86_r[4] = a2; }
+        return child;
+    }
+    if nr == 59 { return x86_exec(a1, a2); }                   // execve (the variables stay the ones of simucli)
+    if nr == 61 {                                              // wait4
+        i64 st = 0;
+        i64 r = Sys::wait(a1, @st);
+        if r >= 0 && a2 > 0 && a2 + 4 <= x86_gsize { x86_wr(a2, 4, st & 0xffffffff); }
+        return r;
+    }
+    if nr == 22 || nr == 293 {                                 // pipe, pipe2
+        if a1 <= 0 || a1 + 8 > x86_gsize { return -14; }
+        return Sys::pipe((void^)(x86_gm + a1));
+    }
+    if nr == 33 || nr == 292 { return Sys::dup2(a1, a2); }     // dup2, dup3
     if nr == 63 {                                             // uname
         x86_wr8(a1, 0);
         String s = "Linux";
