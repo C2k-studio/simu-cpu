@@ -448,11 +448,22 @@ bool open_program(String name) {
         a.push("-o");
         a.push(out + "");
         flush_out();
-        Result<i64, Error> pr = Proc::run(cfg("compiler"), a);
+        // a compiler that was set by its path and is gone (a build in /tmp): jexcmp of PATH is used, and it is said
+        String compiler = cfg("compiler") + "";
+        bool by_path = compiler.find("/") >= 0;
+        bool gone = false;
+        if by_path { gone = !Fs::exists(compiler + ""); }
+        if gone {
+            jerr << "simucli: the compiler " << compiler << " is not there; jexcmp is used (/set compiler jexcmp keeps it)\n";
+            compiler = "jexcmp";
+        }
+        Result<i64, Error> pr = Proc::run(compiler + "", a);
         if pr.is_err() { jerr << "simucli: the compiler was not found (ex install jexcmp, or /set compiler PATH)\n"; return false; }
-        if pr.take() != 0 { return false; }
-        bool made = Fs::exists(out + "");
-        if !made { return false; }
+        i64 rc = pr.take();
+        if rc == 127 { jerr << "simucli: cannot run the compiler " << compiler << " (install jexcmp, or /set compiler PATH)\n"; return false; }
+        bool made = false;
+        if rc == 0 { made = Fs::exists(out + ""); }
+        if !made { jerr << "simucli: " << path << " was not built, nothing is loaded\n"; return false; }
         m_elf = out;
         m_built = true;
     }
