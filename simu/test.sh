@@ -7,7 +7,7 @@ D="$PWD"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 bad() { echo "simu test: $1"; [ -f "$T/o" ] && cat "$T/o"; exit 1; }
 "$JCMP" -I "$D" examples/embed.jex -o "$T/embed" >/dev/null 2>"$T/o" || bad "the host does not build"
-"$JCMP" examples/guest.jex -o "$T/guest" >/dev/null 2>"$T/o" || bad "the guest does not build"
+"$JCMP" -target arm64 examples/guest.jex -o "$T/guest" >/dev/null 2>"$T/o" || bad "the guest does not build"
 "$T/embed" "$T/guest" > "$T/o" 2>&1 || bad "the host fails"
 grep -q "an empty machine: true" "$T/o" && grep -q "after 100 instructions" "$T/o" && grep -q "guest says: 5050" "$T/o" && grep -q "ended: true, code 0" "$T/o" || bad "output of the example"
 # the interface: errors as text, break points, registers, memory, a fault that stops the machine and not the host, names that do not clash
@@ -42,7 +42,7 @@ fnv main() {
 JEX
 printf '#import <stdlib>\nfnv main() { int^ p = (int^)12345678; p[0] = 1; }\n' > "$T/fault.jex"
 "$JCMP" -I "$D" "$T/t.jex" -o "$T/t" >/dev/null 2>"$T/o" || bad "the interface test does not build"
-"$JCMP" "$T/fault.jex" -o "$T/fault" >/dev/null 2>"$T/o" || bad "fault program"
+"$JCMP" -target arm64 "$T/fault.jex" -o "$T/fault" >/dev/null 2>"$T/o" || bad "fault program"
 "$T/t" "$T/guest" "$T/fault" > "$T/o" 2>&1 || bad "interface"
 grep -q "the host goes on" "$T/o" || bad "the host must go on after a fault"
 # vector (NEON) and byte order instructions: the same answer as the real machine
