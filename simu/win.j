@@ -182,7 +182,7 @@ i64 win_open(i64 name, i64 access, i64 how) {
     if how == 4 { flags = flags | 64; }
     if how == 5 { flags = flags | 512; }
     String path = win_wpath(name);
-    char^ cp = path.c();                     // kept in a variable: with a temporary the Windows build passed an empty name
+    char^ cp = path.c();                     // .c(): (char^) of a String is the address of the String itself, not of its text
     i64 fd = Sys::open(cp, flags, 420);
     if fd < 0 { return -1; }
     if fd >= 1024 { Sys::close(fd); return -1; }
@@ -269,7 +269,7 @@ i64 win_attr(i64 name, i64 data) {
     if data < 0 || data + 40 > x86_gsize { return 0; }
     for i = 0 < 40; i++ { x86_gm[data + i] = 0; }
     if Dir::exists(path + "") { x86_wr(data, 4, 16); return 1; }
-    i64 fd = Sys::open((char^)(path + ""), 0, 0);                 // the same way the program opens it
+    i64 fd = Sys::open(path.c(), 0, 0);                 // the same way the program opens it
     if fd < 0 { win_lasterr = 2; return 0; }
     i64 size = Sys::lseek(fd, 0, 2);
     Sys::close(fd);
