@@ -70,6 +70,7 @@ void cfg_defaults() {
     cfg_one("color", "on", "on | off");
     cfg_one("report", "off", "a report after every run: off | on");
     cfg_one("compiler", "jexcmp", "what builds a .jex file");
+    cfg_one("cc", "cc", "what builds a .c or .s file");
 }
 
 i64 cfg_find(String name) {
@@ -515,6 +516,26 @@ i64 run_options(String[] a, i64 at) {
     return at;
 }
 
+// a C or assembler source is built by the C compiler of this machine (/set cc PATH): static, and without a C library for assembler
+bool is_c_source(String path) { return path.ends_with(".c") || path.ends_with(".s") || path.ends_with(".S"); }
+String cc_build(String path) {
+    String out = temp_folder() + "/simucli_cc_" + stg(Sys::getpid());
+    String[] a = arr(6);
+    a.push("-static"); a.push("-O2");
+    if !path.ends_with(".c") { a.push("-nostdlib"); }
+    a.push(path + ""); a.push("-o"); a.push(out + "");
+    flush_out();
+    String cc = cfg("cc") + "";
+    Result<i64, Error> pr = Proc::run(cc + "", a);
+    i64 rc = 127;
+    if !pr.is_err() { rc = pr.take(); }
+    if rc == 127 { jerr << "simucli: cannot run " << cc << " (install gcc or clang, or /set cc PATH)\n"; return ""; }
+    bool made = false;
+    if rc == 0 { made = Fs::exists(out + ""); }
+    if !made { jerr << "simucli: " << path << " was not built\n"; return ""; }
+    return out;
+}
+
 // load a source or a program: build it when it is a source
 bool open_program(String name) {
     String path = real_path(name + "");
@@ -524,6 +545,12 @@ bool open_program(String name) {
     m_loaded = false;
     m_source = path + "";
     m_elf = path + "";
+    if is_c_source(path + "") {
+        String built = cc_build(path + "");
+        if built.len == 0 { return false; }
+        m_elf = built;
+        m_built = true;
+    }
     if path.ends_with(".jex") || path.ends_with(".jk") {
         String out = temp_folder() + "/simucli_prog_" + stg(Sys::getpid());
         String[] a = arr(4);
@@ -914,6 +941,7 @@ i64 cli_help(String topic) {
         jout << "\n";
         jout << "Examples:\n";
         jout << "  simucli run prog.jex\n";
+        jout << "  simucli run prog.c     (or .s: built by /set cc, static)\n";
         jout << "  simucli run --root dir /bin/ls\n";
         return 0;
     }
@@ -1326,10 +1354,22 @@ i64 main() {
             String cand = a[pi] + "";
             if root.len > 0 { if cand[0] == '/' { cand = root + cand; } else { cand = root + "/" + cand; } }
             cand = real_path(cand + "");
+            String made = "";                                      // a .c or .s that was built for this run
+            bool csrc = is_c_source(cand + "");
+            if csrc { csrc = root.len == 0; }
+            if csrc { csrc = Fs::exists(cand + ""); }
+            if csrc {
+                made = cc_build(cand + "");
+                if made.len == 0 { return 2; }
+                cand = made + "";
+                a[pi] = made + "";
+            }
             if x86_machine_of(cand) == 0x3e {
                 String how = "run";
                 if c == "stats" { how = "stats"; }
-                return x86_cli(how, a, at);
+                i64 rc = x86_cli(how, a, at);
+                if made.len > 0 { Fs::remove(made + ""); }
+                return (int)rc;
             }
         }
     }

@@ -313,6 +313,14 @@ void win_call() {
     i64 bang = name.find("!");
     String fn = name.slice(bang + 1, name.len);
     String dll = name.slice(0, bang);
+    bool ws_close = win_same(dll, "ws2_32.dll");                  // jexcmp's close() asks first whether it is a socket
+    if ws_close { ws_close = win_same(fn, "closesocket"); }
+    if ws_close {
+        x86_r[0] = 0xFFFF_FFFF;                                    // SOCKET_ERROR: it is not, CloseHandle comes next
+        x86_rip = x86_rd(sp, 8);
+        x86_r[4] = sp + 8;
+        return;
+    }
     if !win_same(dll, "kernel32.dll") {
         jerr << "simucli: the program calls " << name << " (a function of " << dll << "): only kernel32 is provided\n";
         x86_running = 0; x86_exit_code = 127; return;
