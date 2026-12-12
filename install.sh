@@ -15,6 +15,12 @@ while [ $# -gt 0 ]; do
         *) echo "install: unknown option '$1' (try --help)"; exit 1 ;;
     esac
 done
+# exshell: the folder of the commands belongs to the system there (a plain cp or mv into it asks for root): ex is the one that writes in it
+if [ -n "${EXSHELL:-}" ] && [ -z "$DIR" ] && command -v ex >/dev/null 2>&1; then
+    echo "install: this is exshell: ex installs simucli ( ex install simucli )"
+    [ -z "$VERSION" ] || echo "install: ex takes the newest version (--version is ignored here)"
+    exec ex install -y simucli
+fi
 # the file of the release for this machine: simucli (ARM64, as always) or simucli-linux-x86_64 (Linux x86-64, also in WSL)
 case "$(uname -s)-$(uname -m)" in
     Linux-aarch64|Linux-arm64) ASSET="simucli" ;;
