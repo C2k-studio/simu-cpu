@@ -60,6 +60,12 @@ simucli> /run
 The same words work as commands: `simucli [run] PROGRAM [ARGS]`, `simucli boot KERNEL`, `simucli stats PROGRAM`, `simucli demo`, `simucli config`, `simucli set NAME VALUE`, `simucli help`.
 The exit code is the one of the program (139: it used an address with no memory; 132: an instruction that is not simulated yet; 124: the limit).
 
+## Linux folders (distros) and help
+`simucli distro add tiny busybox` makes a small Linux folder (or give a folder or a `.tar` / `.tar.gz` of one), `simucli login tiny` opens its
+shell inside the simulator (x86-64 programs, busybox `sh`), `distro list` shows them, `distro remove tiny` deletes one.
+Help is in the shape of `gh`: `simucli help` lists the commands, `simucli help distro` (or `simucli distro --help`) is the page of one command.
+A wrong word is marked and the nearest command or flag is offered (`simucli distro lsit` → did you mean `list`).
+
 ## Settings
 Kept in `~/.config/simucli/config` (a text file).
 
