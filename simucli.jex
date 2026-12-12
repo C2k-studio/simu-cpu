@@ -790,24 +790,215 @@ bool distro_tool(String tool, String a1, String a2, String a3) {
     return r.unwrap() == 0;
 }
 
-i64 distro_usage() {
-    jout << "simucli distro <command>\n\n";
-    jout << "  list              what is here\n";
-    jout << "  add NAME FROM     FROM: a folder,\n";
-    jout << "                    a .tar(.gz) file,\n";
-    jout << "                    or busybox\n";
-    jout << "  login NAME        its shell\n";
-    jout << "  remove NAME       delete it\n\n";
-    jout << "  leave the shell with: exit\n";
-    return 0;
+// ---------------------------------------------------------------- help of the command line, in the shape of gh
+i64 cli_help(String topic) {
+    if topic.len == 0 {
+        jout << "simucli: run a program and look inside\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli <command> [subcommand] [flags]\n";
+        jout << "  simucli FILE [ARGS]\n";
+        jout << "\n";
+        jout << "CORE COMMANDS\n";
+        jout << "  run      run a program\n";
+        jout << "  stats    run and report\n";
+        jout << "  trace    show first instructions\n";
+        jout << "  info     what a file is\n";
+        jout << "  demo     try it now\n";
+        jout << "  boot     on the empty machine\n";
+        jout << "\n";
+        jout << "LINUX COMMANDS\n";
+        jout << "  login    shell of a distro\n";
+        jout << "  distro   list, add, remove\n";
+        jout << "\n";
+        jout << "SETTINGS\n";
+        jout << "  config   show the settings\n";
+        jout << "  set      change one\n";
+        jout << "  map      the memory map\n";
+        jout << "\n";
+        jout << "FLAGS\n";
+        jout << "  -h, --help      help of a command\n";
+        jout << "  -V, --version   the version\n";
+        jout << "\n";
+        jout << "LEARN MORE\n";
+        jout << "  simucli help <command>\n";
+        jout << "  simucli          the prompt (/help)\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli demo\n";
+        jout << "  simucli prog.jex\n";
+        jout << "  simucli distro add tiny busybox\n";
+        jout << "  simucli login tiny\n";
+        return 0;
+    }
+    if topic == "run" {
+        jout << "Run a program. The file tells the CPU.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli run [flags] FILE [ARGS]\n";
+        jout << "\n";
+        jout << "FLAGS\n";
+        jout << "  --ram MB     memory (1..1024)\n";
+        jout << "  --limit N    stop after N\n";
+        jout << "  --regs       registers at the end\n";
+        jout << "  --stats      a report at the end\n";
+        jout << "  --boot       the empty machine\n";
+        jout << "\n";
+        jout << "X86-64 FLAGS\n";
+        jout << "  --count      count instructions\n";
+        jout << "  --time       how long it took\n";
+        jout << "  --no-env     pass no variables\n";
+        jout << "  --root DIR   DIR is / for it\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli run prog.jex\n";
+        jout << "  simucli run --root dir /bin/ls\n";
+        return 0;
+    }
+    if topic == "stats" {
+        jout << "Run a program, then report.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli stats [flags] FILE [ARGS]\n";
+        jout << "\n";
+        jout << "FLAGS\n";
+        jout << "  the same as: simucli help run\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli stats prog.jex\n";
+        return 0;
+    }
+    if topic == "trace" {
+        jout << "Show the first instructions (x86-64).\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli trace FILE [N]\n";
+        jout << "\n";
+        jout << "ARGUMENTS\n";
+        jout << "  N      how many (50)\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli trace prog 20\n";
+        return 0;
+    }
+    if topic == "info" {
+        jout << "What a file is, and can it run.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli info FILE\n";
+        jout << "\n";
+        jout << "KNOWS\n";
+        jout << "  ELF, Windows PE, UEFI, Linux Image\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli info app.exe\n";
+        return 0;
+    }
+    if topic == "login" {
+        jout << "Open the shell of a Linux folder.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli login NAME|DIR\n";
+        jout << "\n";
+        jout << "ARGUMENTS\n";
+        jout << "  NAME   a distro (distro list)\n";
+        jout << "  DIR    a folder with bin/sh\n";
+        jout << "\n";
+        jout << "NOTES\n";
+        jout << "  leave with: exit\n";
+        jout << "  static x86-64 programs only\n";
+        jout << "  not a sandbox\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli login tiny\n";
+        return 0;
+    }
+    if topic == "distro" {
+        jout << "Linux folders kept by name.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli distro <subcommand>\n";
+        jout << "\n";
+        jout << "SUBCOMMANDS\n";
+        jout << "  list             what is here\n";
+        jout << "  add NAME FROM    a new one\n";
+        jout << "  login NAME       its shell\n";
+        jout << "  remove NAME      delete it\n";
+        jout << "\n";
+        jout << "FROM\n";
+        jout << "  a folder, a .tar(.gz) file,\n";
+        jout << "  or the word busybox\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli distro add tiny busybox\n";
+        jout << "  simucli distro login tiny\n";
+        jout << "  simucli distro remove tiny\n";
+        return 0;
+    }
+    if topic == "config" {
+        jout << "Show the settings.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli config\n";
+        jout << "\n";
+        jout << "SEE ALSO\n";
+        jout << "  simucli help set\n";
+        return 0;
+    }
+    if topic == "set" {
+        jout << "Change a setting.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli set NAME VALUE\n";
+        jout << "\n";
+        jout << "NAMES\n";
+        jout << "  simucli config shows them\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli set ram 64\n";
+        return 0;
+    }
+    if topic == "demo" {
+        jout << "Run the built-in example (needs jexcmp).\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli demo [flags]\n";
+        jout << "\n";
+        jout << "FLAGS\n";
+        jout << "  the same as: simucli help run\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli demo --regs\n";
+        return 0;
+    }
+    if topic == "boot" {
+        jout << "Run on the empty ARM64 machine.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli boot FILE\n";
+        jout << "\n";
+        jout << "Examples:\n";
+        jout << "  simucli boot kernel.jex\n";
+        return 0;
+    }
+    if topic == "map" {
+        jout << "The memory map of the machine.\n";
+        jout << "\n";
+        jout << "USAGE\n";
+        jout << "  simucli map\n";
+        return 0;
+    }
+    jerr << "simucli: no help for " << topic << " (simucli help)\n";
+    return 2;
 }
 
 i64 distro_cli(String[] a) {                                      // a[2] is the subcommand
     String sub = "";
     if a.len > 2 { sub = a[2] + ""; }
-    if sub == "" { return distro_usage(); }
-    if sub == "help" { return distro_usage(); }
-    if sub == "--help" { return distro_usage(); }
+    if sub == "" { return cli_help("distro"); }
+    if sub == "help" { return cli_help("distro"); }
+    if sub == "--help" { return cli_help("distro"); }
+    if sub == "-h" { return cli_help("distro"); }
     if sub == "list" {
         i64 n = 0;
         Result<String[], Error> r = Dir::list(cfg_dir() + "/distros");
@@ -976,7 +1167,21 @@ i64 main() {
         return 0;
     }
     String c = a[1] + "";
-    if c == "help" || c == "--help" || c == "-h" { help(); return 0; }
+    if c == "help" || c == "--help" || c == "-h" {
+        String t = "";
+        if a.len > 2 { t = a[2] + ""; }
+        return cli_help(t + "");
+    }
+    // COMMAND --help (only right after the command: later words belong to the program)
+    if a.len > 2 {
+        bool ask = a[2] == "--help";
+        if a[2] == "-h" { ask = true; }
+        bool known = false;
+        String[] cmds = arr(12);
+        cmds.push("run"); cmds.push("stats"); cmds.push("trace"); cmds.push("info"); cmds.push("login"); cmds.push("distro"); cmds.push("config"); cmds.push("set"); cmds.push("demo"); cmds.push("boot"); cmds.push("map");
+        for x in cmds { if c == x { known = true; } }
+        if ask { if known { return cli_help(c + ""); } }
+    }
     if c == "version" || c == "--version" || c == "-V" { jout << "simucli " << s86_version() << "\n"; return 0; }
     if c == "config" { cfg_show(); return 0; }
     if c == "set" { if a.len < 4 { jerr << "simucli set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
