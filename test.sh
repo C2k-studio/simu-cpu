@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 export JCMP="${JCMP:-jexcmp}"
+export SIMUCLI_NOSETUP=1                 # the first-run questions are for people
 # examples/get.jex imports the library <os> (jex install os, or a folder of the libraries here)
 [ -n "${J2K_PATH:-}" ] || { [ -d "$HOME/Jcmp-libs/libs" ] && export J2K_PATH="$HOME/Jcmp-libs/libs"; } || true
 sh build.sh >/dev/null
@@ -23,8 +24,9 @@ rc=0; "$S" run --nope x 2>/dev/null || rc=$?; [ $rc = 2 ] || bad "an unknown opt
 "$S" help | grep -q "^Examples" && "$S" help | grep -q "simucli demo" || bad "help has examples"
 [ "$("$S" help | awk 'length($0) > 40' | wc -l | tr -d ' ')" = 0 ] || bad "a line of help is too long for a phone"
 "$S" map > o 2>&1; grep -q "0x09000000    serial port" o && grep -q "0x40000000    RAM" o && grep -q "0x0A000000    disk" o || bad "the memory map (simucli map)"
-P '/set ram\n3\n/set cpu\narm64\n/exit\n'; grep -q "ram = 256" o && grep -q "cpu = arm64" o || bad "/set NAME: a list to choose from"
-P '/set ram\n\n/set ram 64\n/exit\n'; grep -q "1024 MB" o && grep -q "ram = 64" o || bad "/set NAME: an empty answer keeps the value"
+P '/set ram 256\n/set cpu arm64\n/exit\n'; grep -q "ram = 256" o && grep -q "cpu = arm64" o || bad "/set NAME VALUE"
+rc=0; "$S" -c "/target" > o 2> e || rc=$?; [ $rc -eq 2 ] && grep -q "target needs a value: auto | virt" e || bad "a picker without a terminal: the choices in one line, exit 2"
+P '/set ram 64\n/exit\n'; grep -q "ram = 64" o || bad "/set ram VALUE"
 run "$E/hello.jex" || bad "bare hello"; grep -q "hello, machine" o && grep -qx "42" o || bad "bare hello: output"
 printf '12 5\n' | "$S" "$E/get.jex" > o 2>&1 || true; grep -q "bye" o && [ "$(grep -c wellcome o)" = 4 ] || bad "Console::get reads the input line (examples/get.jex)"
 run "$E/uart.jex" || bad "uart"; grep -q "bytes to the hardware" o || bad "uart: output"

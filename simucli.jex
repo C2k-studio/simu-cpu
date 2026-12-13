@@ -25,7 +25,7 @@ String read_text_line(bool hidden) {
 #import "s86_line"
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
 
-String s86_version() { return "0.6.3"; }
+String s86_version() { return "0.6.4"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;
@@ -55,9 +55,23 @@ Option<String> temp_var() {
 #end
 }
 
-String cfg_dir() {
+// the folder where simucli keeps what it learns: settings, the history of the prompt, the distros. SIMUCLI_HOME names it; else ~/.config/simucli (Windows: the profile folder)
+String default_dir() {
     switch home_var() { Option::Some(h): { if h.len > 0 { return h + "/.config/simucli"; } } Option::None: { } }
     return ".simucli";
+}
+// SIMUCLI_HOME first, then the folder that `simucli setup` chose (written in DEFAULT/root), else the default
+String cfg_dir() {
+    switch Env::get("SIMUCLI_HOME") { Option::Some(d): { if d.len > 0 { return d + ""; } } Option::None: { } }
+    String def = default_dir();
+    Result<String, Error> r = Fs::read_text(def + "/root");
+    if r.is_ok() {
+        String one = "";
+        String t = r.unwrap();
+        for i in 0..t.len { if t[i] == 10 || t[i] == 13 { break; } one = one + t[i]; }
+        if one.len > 3 { return one + ""; }
+    }
+    return def;
 }
 
 void cfg_defaults() {
@@ -72,6 +86,9 @@ void cfg_defaults() {
     cfg_one("report", "off", "a report after every run: off | on");
     cfg_one("compiler", "jexcmp", "what builds a .jex file");
     cfg_one("cc", "cc", "what builds a .c or .s file");
+    cfg_one("theme", "dark", "dark | light | mono | contrast (the tone of the dim text)");
+    cfg_one("update", "on", "on | off (once a week the prompt may tell you a newer simucli is out; it never downloads by itself)");
+    cfg_one("accepted", "no", "no | yes (the notice of simucli setup was read and accepted)");
 }
 
 i64 cfg_find(String name) {
@@ -117,6 +134,9 @@ String cfg_wrong(String name, String v) {
     if name == "limit" { if ok { return ""; } return "limit is a number (0: no limit)"; }
     if name == "regs" { if v == "changed" || v == "all" { return ""; } return "regs is changed or all"; }
     if name == "base" { if v == "hex" || v == "dec" { return ""; } return "base is hex or dec"; }
+    if name == "theme" { if v == "dark" || v == "light" || v == "mono" || v == "contrast" { return ""; } return "theme is dark, light, mono or contrast"; }
+    if name == "update" { if v == "on" || v == "off" { return ""; } return "update is on or off"; }
+    if name == "accepted" { if v == "yes" || v == "no" { return ""; } return "accepted is yes or no"; }
     if name == "color" || name == "report" { if v == "on" || v == "off" { return ""; } return name + " is on or off"; }
     if v.len == 0 { return name + " needs a value"; }
     return "";
@@ -189,29 +209,87 @@ String[] cfg_choices(String name) {
     else if name == "regs" { c.push("changed"); c.push("all"); }
     else if name == "base" { c.push("hex"); c.push("dec"); }
     else if name == "color" || name == "report" { c.push("on"); c.push("off"); }
+    else if name == "update" { c.push("on"); c.push("off"); }
+    else if name == "theme" { c.push("dark"); c.push("light"); c.push("mono"); c.push("contrast"); }
     return c;
 }
 
-// `/set NAME` with no value: a numbered list to choose from (a number, or type a value yourself); true when a value was set
+String cfg_mean(String name, String v) {
+    if name == "target" { if v == "auto" { return "what the file says"; } if v == "virt" { return "the empty ARM64 machine"; } if v == "arm64" { return "an ARM64 Linux or bare program"; } if v == "x86-64" { return "an x86-64 program (Linux or Windows)"; } }
+    if name == "cpu" { if v == "auto" { return "the file tells"; } return "simulate " + v; }
+    if name == "ram" { return "MB of the empty machine"; }
+    if name == "regs" { if v == "changed" { return "/step shows the registers that changed"; } return "/step shows all registers"; }
+    if name == "base" { if v == "hex" { return "numbers in hexadecimal"; } return "numbers in decimal"; }
+    if name == "color" || name == "report" { if v == "on" { return "yes"; } return "no"; }
+    if name == "theme" { if v == "dark" { return "dim text (default)"; } if v == "light" { return "grey text, for a light background"; } if v == "mono" { return "no colour"; } return "bold text"; }
+    if name == "update" { if v == "on" { return "tell me (once a week) when a new version is out"; } return "never look"; }
+    if name == "accepted" { return "the notice of setup"; }
+    return "";
+}
+
+bool g_pick_fail;                       // a picker was asked for without a terminal: the program ends with 2
+
+// a key for the picker: -1 when none came in 0.1 s (a bare Esc)
+int pk_key() { return ln_byte(); }
+
+// `/NAME` with no value (CLI-STANDARD 9): a picker on a terminal (arrows, Enter, Esc, a letter jumps; the present value is marked);
+// without a terminal the choices in one line and exit code 2. True when a value was set.
 bool cfg_pick(String name) {
     i64 k = cfg_find(name + "");
     if k < 0 { jerr << "simucli: there is no setting " << name << " (/config shows them)\n"; return false; }
     String[] c = cfg_choices(name + "");
     if c.len == 0 { jout << "/set " << name << " VALUE    (" << set_help[k] << ")\n"; return false; }
-    jout << name << " is " << set_val[k] << ". Choose:\n";
-    for i in 0..c.len {
-        String unit = "";
-        if name == "ram" { unit = " MB"; }
-        jout << "  " << (i + 1) << "  " << c[i] << unit << "\n";
+    String now = set_val[k] + "";
+    if Sys::isatty(0) != 0 {
+        String all = "";
+        for i in 0..c.len { if i > 0 { all = all + " | "; } all = all + c[i]; }
+        jerr << "simucli: " << name << " needs a value: " << all << "  (now " << now << ")\n";
+        g_pick_fail = true;
+        return false;
     }
-    jout << "a number, or a value of your own (empty: keep): ";
-    flush_out();
-    String line = read_prompt_line().trim();
-    if line.len == 0 { return false; }
-    bool ok = false;
-    i64 n = number_of(line + "", @ok);
-    if ok && n >= 1 && n <= c.len { return cfg_set(name + "", c[n - 1] + ""); }
-    return cfg_set(name + "", line + "");
+    i64 sel = 0;
+    for i in 0..c.len { if c[i] == now { sel = i; } }
+    char old[64];
+    ln_raw(@old, true);
+    char rw[64];
+    Sys::call(29, 0, 21505, (i64)@rw, 0, 0, 0);
+    rw[0] = rw[0] & 0xFA; rw[1] = rw[1] & 0xFA; rw[12] = rw[12] & 0xF4; rw[23] = 0; rw[22] = 1;       // reads return after 0.1 s
+    Sys::call(29, 0, 21506, (i64)@rw, 0, 0, 0);
+    jout << name << ":  up/down and Enter choose, Esc leaves, a letter jumps\r\n";
+    bool done = false;
+    bool set = false;
+    bool first = true;
+    while !done {
+        if !first { jout << "\x1b[" << c.len << "A"; }
+        first = false;
+        for i in 0..c.len {
+            String mark = "  ";
+            if c[i] == now { mark = "* "; }
+            String line = mark + c[i] + "   " + cfg_mean(name + "", c[i] + "");
+            if i == sel { jout << "\r\x1b[K\x1b[7m " << line << "\x1b[0m\r\n"; } else { jout << "\r\x1b[K " << line << "\r\n"; }
+        }
+        flush_out();
+        int key = -1;
+        while key < 0 { key = pk_key(); }
+        if key == 13 || key == 10 { done = true; set = true; }
+        else if key == 3 || key == 4 { done = true; }
+        else if key == 27 {
+            int a = pk_key();
+            if a == '[' || a == 'O' {
+                int z = pk_key();
+                if z == 'A' && sel > 0 { sel -= 1; }
+                else if z == 'B' && sel < c.len - 1 { sel += 1; }
+            } else { done = true; }
+        }
+        else if key == 'k' && sel > 0 { sel -= 1; }
+        else if key == 'j' && sel < c.len - 1 { sel += 1; }
+        else if key > 32 && key < 127 {
+            for i in 0..c.len { if c[i].len > 0 && (c[i][0] & 255) == key { sel = i; break; } }
+        }
+    }
+    ln_raw(@old, false);
+    if !set { jout << "(nothing changed)\r\n"; return false; }
+    return cfg_set(name + "", c[sel] + "");
 }
 
 bool cfg_set(String name, String value) {
@@ -226,7 +304,14 @@ bool cfg_set(String name, String value) {
 }
 
 // ---------------------------------------------------------------- colours and numbers
-String dim(String t) { if cfg("color") == "off" || Sys::isatty(1) != 0 { return t + ""; } return "\x1b[2m" + t + "\x1b[0m"; }
+String dim(String t) {
+    if cfg("color") == "off" || Sys::isatty(1) != 0 { return t + ""; }
+    String th = cfg("theme");
+    if th == "mono" { return t + ""; }
+    if th == "light" { return "\x1b[90m" + t + "\x1b[0m"; }
+    if th == "contrast" { return "\x1b[1m" + t + "\x1b[0m"; }
+    return "\x1b[2m" + t + "\x1b[0m";
+}
 
 String short_hex(i64 v) {
     String full = Simu::hex(v);
@@ -1290,6 +1375,263 @@ bool command(String line) {
     return true;
 }
 
+// ---------------------------------------------------------------- update: the person types `simucli update`; once a week the prompt only tells
+String update_asset() {
+#if OS == "win"
+    return "simucli-win10_11.exe";
+#else
+#if ARCH == "x64"
+    return "simucli-linux-x86_64";
+#else
+#if ARCH == "arm32"
+    return "simucli-linux-arm32";
+#else
+    return "simucli";
+#end
+#end
+#end
+}
+
+String update_tmp() {
+    switch temp_var() { Option::Some(t): { if t.len > 0 { return t + "/simucli-update"; } } Option::None: { } }
+    return cfg_dir() + "/update-tmp";
+}
+
+// one request: jurl (the tool of this project) first, then curl; head: only the headers (no redirect followed) into file
+bool net_get(String url, String file, bool head) {
+    for pass in 0..2 {
+        String[] a = arr(10);
+        String tool = "jurl";
+        if pass == 0 { a.push("-q"); if head { a.push("-I"); a.push("--no-location"); } else { a.push("-f"); } a.push(url + ""); a.push("-o"); a.push(file + ""); }
+        else {
+            tool = "curl";
+            if head { a.push("-s"); a.push("-I"); a.push("-m"); a.push("6"); } else { a.push("-fsSL"); }
+            a.push("-o"); a.push(file + ""); a.push(url + "");
+        }
+        Fs::remove(file + "");
+        Result<i64, Error> r = Proc::run(tool + "", a);
+        bool there = Fs::exists(file + "");
+        if r.is_ok() && there { return true; }
+    }
+    return false;
+}
+
+// the newest release tag ("0.6.3") from the redirect of releases/latest; "" when it cannot be told (no curl, no network)
+String latest_version() {
+    String f = update_tmp() + ".head";
+    Fs::remove(f + "");
+    if !net_get("https://github.com/C2k-studio/simu-cpu/releases/latest", f + "", true) { return ""; }
+    Result<String, Error> t = Fs::read_text(f + "");
+    if t.is_err() { return ""; }
+    String h = t.unwrap();
+    i64 at = h.find("/tag/");
+    if at < 0 { return ""; }
+    String v = "";
+    i64 i = at + 5;
+    if i < h.len && h[i] == 'v' { i += 1; }
+    while i < h.len && h[i] != 10 && h[i] != 13 && h[i] != ' ' { v = v + h[i]; i += 1; }
+    Fs::remove(f + "");
+    return v;
+}
+
+i64 ver_part(String v, i64 k) {
+    i64 n = 0; i64 part = 0;
+    for i in 0..v.len + 1 {
+        bool end = i == v.len;
+        if !end { end = v[i] == '.'; }
+        if end { if part == k { return n; } part += 1; n = 0; }
+        else if v[i] >= '0' && v[i] <= '9' { n = n * 10 + (v[i] - '0'); }
+    }
+    return 0;
+}
+
+bool ver_newer(String a, String b) {                 // is a newer than b
+    for k in 0..4 { i64 x = ver_part(a + "", k); i64 y = ver_part(b + "", k); if x > y { return true; } if x < y { return false; } }
+    return false;
+}
+
+String check_file() { return cfg_dir() + "/lastcheck"; }
+
+// at most once a week, only on a terminal, only when update is on: one line, nothing else
+void update_notice() {
+    if cfg("update") != "on" { return; }
+    switch Env::get("SIMUCLI_NOSETUP") { Option::Some(v): { if v.len > 0 { return; } } Option::None: { } }
+    i64 now = Time::now_ms();
+    Result<String, Error> r = Fs::read_text(check_file());
+    if r.is_ok() { bool ok = false; i64 last = number_of(r.unwrap().trim(), @ok); if ok && now - last < 604800000 && now >= last { return; } }
+    Dir::make_all(cfg_dir());
+    String nows = stg(now);
+    Fs::write_text(check_file(), nows + "");                       // counted even when the net is down: one try a week
+    String v = latest_version();
+    String mine = s86_version();
+    bool newer = ver_newer(v + "", mine + "");
+    if v.len > 0 && newer { jout << "simucli " << v << " is out: simucli update\n"; }
+}
+
+i64 do_update() {
+    String v = latest_version();
+    if v.len == 0 { jerr << "simucli: cannot ask for the newest version (jurl or curl, and a network, are needed)\n"; return 1; }
+    if !ver_newer(v + "", s86_version()) { jout << "simucli " << s86_version() << " is the newest\n"; return 0; }
+    String asset = update_asset();
+    String base = "https://github.com/C2k-studio/simu-cpu/releases/download/v" + v + "/";
+    String dir = update_tmp();
+    Dir::make_all(dir + "");
+    String got = dir + "/" + asset;
+    String sums = dir + "/SHA256SUMS";
+    jout << "simucli " << v << " (you have " << s86_version() << "): downloading " << asset << "\n";
+    bool r1 = net_get(base + asset, got + "", false);
+    bool r2 = net_get(base + "SHA256SUMS", sums + "", false);
+    Result<String, Error> st = Fs::read_text(sums + "");
+    bool have_got = Fs::exists(got + "");
+    if !r1 || !r2 || st.is_err() || !have_got { jerr << "simucli: the download failed; nothing was changed\n"; return 1; }
+    String want = "";
+    String[] lines = st.unwrap().split("\n");
+    for i in 0..lines.len { String ln = lines[i].trim(); String an = asset + ""; bool hit = ln.ends_with(an); if hit && ln.len > 64 { want = ln.slice(0, 64); } }
+    if want.len != 64 { jerr << "simucli: SHA256SUMS of the release has no line for " << asset << "; nothing was changed\n"; return 1; }
+    Result<String, Error> hr = Sha256::file(got + "");
+    if hr.is_err() { jerr << "simucli: cannot read the download; nothing was changed\n"; return 1; }
+    String have = hr.unwrap();
+    if have != want { jerr << "simucli: the checksum does not match; nothing was changed\n"; Fs::remove(got + ""); return 1; }
+    String self = stg(Sys::arg(0));
+    if !Fs::exists(self + "") { jerr << "simucli: cannot find the program file (" << self << "); the new one is " << got << "\n"; return 1; }
+    Fs::remove(self + ".old");
+    Result<i64, Error> m1 = Fs::rename(self + "", self + ".old");
+    if m1.is_err() { jerr << "simucli: cannot move the old program; nothing was changed\n"; return 1; }
+    Result<i64, Error> m2 = Fs::rename(got + "", self + "");
+    if m2.is_err() {                                          // another disk: copy
+        Result<String, Error> data = Fs::read_text(got + "");
+        Fs::rename(self + ".old", self + "");
+        jerr << "simucli: cannot put the new program in place; the old one stays (" << got << " is the new one)\n";
+        return 1;
+    }
+#if OS != "win"
+    String[] cm = arr(4); cm.push("+x"); cm.push(self + "");
+    Proc::run("chmod", cm);
+#end
+    jout << "updated to " << v << ". The old file stays as " << self << ".old until the next start.\n";
+    return 0;
+}
+
+// ---------------------------------------------------------------- the root folder: what simucli makes lives in one folder, marked, and only that is ever removed
+String root_marker() { return cfg_dir() + "/.simucli-root"; }
+
+// a folder that must never be removed: too short, with .., or the home itself
+bool path_unsafe(String p) {
+    if p.len < 4 || p.find("..") >= 0 { return true; }
+    switch home_var() { Option::Some(h): { String hs = h + "/"; if p == h || p == hs { return true; } } Option::None: { } }
+    return false;
+}
+
+String ask_line(String q) {
+    jout << q;
+    flush_out();
+    String r = read_text_line(false);
+    return r + "";
+}
+
+// removes one folder tree that lies INSIDE root: a file or a link is unlinked (a link to a folder is removed, never entered); only what is not unlinkable is a folder
+i64 wipe_tree(String dir, String root) {
+    String inside = root + "/";
+    if !dir.starts_with(inside) || dir.find("..") >= 0 { return 0; }
+    i64 n = 0;
+    Result<String[], Error> r = Dir::list(dir + "");
+    if r.is_ok() {
+        String[] names = r.unwrap();
+        for i in 0..names.len {
+            String nm = names[i] + "";
+            if nm == "." || nm == ".." || nm.len == 0 { continue; }
+            String path = dir + "/" + nm;
+            Result<i64, Error> u = Fs::remove(path + "");
+            if u.is_ok() { n += 1; }
+            else { n += wipe_tree(path + "", root + ""); }
+        }
+    }
+    Result<i64, Error> d = Dir::remove(dir + "");
+    return n;
+}
+
+bool known_entry(String nm) {
+    return nm == "config" || nm == "history" || nm == "distros" || nm == "log" || nm == ".simucli-root";
+}
+
+i64 do_uninstall(bool yes) {
+    String root = cfg_dir();
+    if !Fs::exists(root_marker()) { jerr << "simucli: nothing to remove: " << root << " has no .simucli-root mark (simucli never removes a folder it did not make)\n"; return 1; }
+    if path_unsafe(root + "") { jerr << "simucli: the folder " << root << " is not safe to remove\n"; return 1; }
+    Result<String[], Error> r = Dir::list(root + "");
+    if r.is_err() { jerr << "simucli: cannot read " << root << "\n"; return 1; }
+    String[] names = r.unwrap();
+    jout << "simucli will remove from " << root << ":\n";
+    for i in 0..names.len { String nm = names[i] + ""; if nm != "." && nm != ".." { if known_entry(nm + "") { jout << "  " << nm << "\n"; } else { jout << "  " << nm << "   (not made by simucli: left alone)\n"; } } }
+    jout << "It does not remove the program itself (" << stg(Sys::arg(0)) << "): delete that file by hand.\n";
+    if !yes {
+        if Sys::isatty(0) != 0 { jerr << "simucli: uninstall asks on a terminal; without one give --yes\n"; return 2; }
+        String a = ask_line("type remove to confirm: ");
+        if a != "remove" { jout << "nothing was removed\n"; return 1; }
+    }
+    i64 n = 0;
+    for i in 0..names.len {
+        String nm = names[i] + "";
+        if !known_entry(nm + "") { continue; }
+        String path = root + "/" + nm;
+        Result<i64, Error> u = Fs::remove(path + "");
+        if u.is_ok() { n += 1; } else { n += wipe_tree(path + "", root + ""); }
+    }
+    Dir::remove(root + "");                                   // only when it is empty now
+    String def = default_dir();
+    if def != root { Fs::remove(def + "/root"); Fs::remove(def + "/config"); Fs::remove(def + "/history"); Dir::remove(def + ""); }       // the pointer and what was kept there before the move; the folder only if it is empty
+    jout << "removed " << n << " items\n";
+    return 0;
+}
+
+// the first run: the tone, the notice, the folder. Nothing is written before the last question is answered.
+i64 do_setup() {
+    if Sys::isatty(0) != 0 {
+        jerr << "simucli: setup needs a terminal. Without one: /set theme dark|light|mono|contrast, /set accepted yes, SIMUCLI_HOME=FOLDER\n";
+        return 2;
+    }
+    jout << "simucli setup: three questions. Nothing is saved before the last one.\n\n";
+    jout << "1. The tone of the dim text:\n";
+    jout << "   1 dark (default)   2 light   3 mono (no colour)   4 contrast (bold)\n";
+    String th = ask_line("   number or name [1]: ");
+    if th == "2" || th == "light" { cfg_set("theme", "light"); }
+    else if th == "3" || th == "mono" { cfg_set("theme", "mono"); }
+    else if th == "4" || th == "contrast" { cfg_set("theme", "contrast"); }
+    else { cfg_set("theme", "dark"); }
+    jout << "\n2. The notice (the whole text: simucli help, LICENSE of the project):\n";
+    jout << "   simucli is free software (MPL-2.0). It simulates machines and runs programs in a model of them.\n";
+    jout << "   It sends nothing over the network by itself. It writes files only in its own folder (question 3), which it marks;\n";
+    jout << "   `simucli uninstall` removes only that folder's own files and says what it leaves alone. No warranty.\n";
+    jout << "\n   Look for a newer simucli once a week? (it only tells you; `simucli update` does the work)\n";
+    String up = ask_line("   yes or no [yes]: ");
+    if up == "no" || up == "n" { cfg_set("update", "off"); } else { cfg_set("update", "on"); }
+    String ok = ask_line("   type accept to go on: ");
+    if ok != "accept" { jout << "not accepted: nothing was saved\n"; return 1; }
+    String now = cfg_dir();
+    jout << "\n3. The folder for settings, history, logs and distros [" << now << "]:\n";
+    String p = ask_line("   Enter keeps it, or type a path: ");
+    if p.len > 0 {
+        if path_unsafe(p + "") { jerr << "simucli: that path is not allowed (too short, has .., or is your home folder)\n"; return 2; }
+        now = p + "";
+    }
+    jout << "\nsummary: theme " << cfg("theme") << ", folder " << now << "\n";
+    String go = ask_line("save? (yes/no) [yes]: ");
+    if go.len > 0 && go != "yes" { jout << "nothing was saved\n"; return 1; }
+    if now != cfg_dir() {
+        String def = default_dir();
+        Dir::make_all(def + "");
+        Fs::write_text(def + "/root", now + "\n");
+    }
+    Dir::make_all(cfg_dir());
+    Fs::write_text(root_marker(), "a folder of simucli: `simucli uninstall` removes what simucli made here and nothing else\n");
+    cfg_set("accepted", "yes");
+    cfg_save();
+    String def2 = default_dir();
+    if def2 != cfg_dir() { Fs::remove(def2 + "/config"); }          // the old settings file: the settings live in the chosen folder now
+    jout << "saved in " << cfg_dir() << "\n";
+    return 0;
+}
+
 i64 main() {
     // the command was called simu86 before 0.5.0: a link or a copy with that name says so once, then works as simucli
     String own = stg(Sys::arg(0));
@@ -1301,6 +1643,15 @@ i64 main() {
     if a.len < 2 {                                                 // the prompt
         ln_history = arr(32);
         bool keep = Sys::isatty(0) == 0;                     // 0: a terminal
+        String cf = cfg_dir() + "/config";
+        String acc = cfg("accepted");
+        bool have = Fs::exists(cf);
+        bool skip = false;
+        switch Env::get("SIMUCLI_NOSETUP") { Option::Some(v): { if v.len > 0 { skip = true; } } Option::None: { } }         // tests and scripts: no questions
+        if keep && acc != "yes" && !have && !skip { do_setup(); }
+        String oldp = stg(Sys::arg(0)) + ".old";
+        if Fs::exists(oldp + "") { Fs::remove(oldp + ""); }                // the file kept by the last update
+        if keep { update_notice(); }       // the first run
         if keep { history_load(); }
         if Sys::isatty(0) == 0 { jout << "simucli " << s86_version() << "  (type / for the commands, /demo to try)\n"; }
         while true {
@@ -1314,6 +1665,15 @@ i64 main() {
             if ln_leave { break; }
         }
         forget_built();
+        if g_pick_fail { return 2; }
+        return 0;
+    }
+    if a[1] == "-c" {                                          // simucli -c "/target arm64": the prompt words as a command (CLI-STANDARD 9.5)
+        if a.len < 3 { jerr << "simucli: -c needs a command, like -c \"/target arm64\"\n"; return 2; }
+        ln_history = arr(4);
+        bool more = command(a[2] + "");
+        flush_out();
+        if g_pick_fail { return 2; }
         return 0;
     }
     String c = a[1] + "";
@@ -1324,7 +1684,7 @@ i64 main() {
     }
     // a first word that is no command and no file
     if c.find("/") < 0 && c.find(".") < 0 && !c.starts_with("-") {
-        String all = "run stats trace info login distro config set demo boot map cpus load defaults version help";
+        String all = "run stats trace info login distro config set demo boot map cpus load defaults version help home setup uninstall update";
         bool is_cmd = false;
         String one = "";
         for i = 0 < all.len + 1; i++ {
@@ -1345,6 +1705,16 @@ i64 main() {
         if ask { if known { return cli_help(c + ""); } }
     }
     if c == "version" || c == "--version" || c == "-V" { jout << "simucli " << s86_version() << "\n"; return 0; }
+    if c == "setup" { return do_setup(); }
+    if c == "update" { return do_update(); }
+    if c == "uninstall" { bool yes = false; for i in 2..a.len { if a[i] == "--yes" { yes = true; } } return do_uninstall(yes); }
+    if c == "home" {                                  // where simucli keeps its files: nothing is downloaded again when the program is replaced
+        String d = cfg_dir();
+        jout << "simucli keeps its files in " << d << "\n";
+        jout << "  config   " << d << "/config" << "\n  history  " << d << "/history" << "\n  distros  " << d << "/distros/NAME" << "\n";
+        jout << "  (SIMUCLI_HOME=FOLDER chooses another place; a new version of the program finds all of it)\n";
+        return 0;
+    }
     if c == "config" { cfg_show(); return 0; }
     if c == "set" { if a.len < 4 { jerr << "simucli set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
     if c == "cpus" { cpus_text(); return 0; }

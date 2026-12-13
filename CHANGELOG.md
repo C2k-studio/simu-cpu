@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.4 (2026-12-13)
+Everything in this version is the friend's work (reviewed and merged by the assistant).
+* **Added: the prompt follows the CLI standard** (section 9): `/NAME` alone on a terminal opens a **picker** (arrows or j / k, Enter, Esc leaves, a letter jumps; `*` marks the present value; one line of meaning for each value); without a terminal the choices are told in one line and the exit code is 2; `simucli -c "/target arm64"` works.
+* **Added: first run, one root folder, safe uninstall.** On a terminal the first run asks the tone (dark / light / mono / contrast), shows the notice (type `accept`) and asks the folder; nothing is saved before the last answer. `simucli setup` asks again, `simucli home` shows the folder, `SIMUCLI_HOME=FOLDER`, `SIMUCLI_NOSETUP=1` for scripts. The folder is marked `.simucli-root`; a new program file finds it, so the settings, history and distros stay. `simucli uninstall [--yes]` removes only the files that simucli made there (it refuses a folder without the mark, a short path, `..` or the home folder; it never follows a link; it leaves other files and says so; it never removes the program itself).
+* **Added: `simucli update`** (the person types it): asks `releases/latest` of this repository with **jurl** (curl only when jurl is missing), takes the file for this system and `SHA256SUMS`, checks the checksum, keeps the old program as `simucli.old` until the next start; a failure changes nothing. Once a week at most, on a terminal, one line says that a newer version is out; `/set update off` or `SIMUCLI_NOSETUP=1` turns it off. Tested on Linux x86-64; the rename of a running program on Windows and the ARM files are not tested.
+
 ## 0.6.3 (2026-12-13)
 * **Added: `simucli_wingui.exe`**, the window app for Windows (the prompt in a window of its own, no console window; the source of the friend, `gui/simucli_gui_one.part`). It needs the compiler of Jexcmp after 1.2.49.1 (a PE that calls USER32 / GDI32 is a window program). Built, not run on Windows by the builder; the friend ran the same source on Windows 11.
 * The files of 0.6.2 are built again with the new compiler (heap tables by a function: about 1.7 KB smaller programs).
