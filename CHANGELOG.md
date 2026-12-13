@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2 (2026-12-13)
 * **Added:** the prompt works on x86-64 and Windows programs: `/load`, `/step`, `/regs`, `/mem`, `/break`, `/run`, `/reset`, `/info` (new part `s86_px.j`, over the x86-64 core and siwin). Before, `/load` of a Windows or x86-64 file said "not a program (ELF)".
 
 ## 0.6.1 (2026-12-12)

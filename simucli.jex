@@ -25,7 +25,7 @@ String read_text_line(bool hidden) {
 #import "s86_line"
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
 
-String s86_version() { return "0.6.1"; }
+String s86_version() { return "0.6.2"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;
