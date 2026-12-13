@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5 (2026-12-13)
+The friend's work, reviewed and merged by the assistant.
+* **Added: `/step` on an x86-64 program shows the instruction as text** (`0x401000  48 89 e5   mov rbp, rsp`), not only its bytes (new part `s86_dis.j`: the integer set that jexcmp writes, shifts, mul / div, jumps, calls, setcc / cmov, movzx / movsx, the string operations and the common SSE / SSE2 moves and arithmetic; an unknown opcode says "(not disassembled)"). Checked against objdump on 129 different instructions of a real program: 0 different.
+* **Added: `/set` alone is a guided mode** of 10 steps (cpu, model, os, board, ram, disk, boot, graphics, audio, net), each a picker filtered by the earlier answers, saved at once, Esc stops, a summary at the end; `/set cpu` jumps to one step. **`/video fps`** (the frame rate lock): a picker 24 30 60 90 120 and your own value. **`/distro`** alone is a picker: terminal | graphics. Honest limits: the new settings are only stored for now (the engine does not use model / os / board / graphics / audio / net yet); RAM stays in MB (the core limit is 1024); `/distro` graphics has no popup yet.
+* **Changed: the window app (`simucli_wingui.exe`)** follows the prompt rules: a picker in the window is a numbered list answered by a line (arrows in the window come with the window panels).
+
 ## 0.6.4 (2026-12-13)
 Everything in this version is the friend's work (reviewed and merged by the assistant).
 * **Added: the prompt follows the CLI standard** (section 9): `/NAME` alone on a terminal opens a **picker** (arrows or j / k, Enter, Esc leaves, a letter jumps; `*` marks the present value; one line of meaning for each value); without a terminal the choices are told in one line and the exit code is 2; `simucli -c "/target arm64"` works.

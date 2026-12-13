@@ -105,6 +105,8 @@ String[] ln_cmds() {
     c.push("/target+|choose the machine");
     c.push("/ram+|memory of the machine");
     c.push("/ext|devices of the machine");
+    c.push("/video+|frame rate of the window");
+    c.push("/distro+|a system to try: list, add, login");
     c.push("/defaults|forget the settings");
     c.push("/help|what the commands do");
     c.push("/exit|leave");
@@ -119,6 +121,7 @@ String[] ln_match(String s) {
     if s.find(" ") >= 0 {
         ln_files(m, s);
         ln_values(m, s, "/target ", "auto=the file tells,virt=empty ARM64 machine,arm64=Linux ARM64 program,x86-64=x86-64 program,arm32=not supported yet");
+        ln_values(m, s, "/video ", "fps=frame rate lock");
         ln_values(m, s, "/ram ", "64=MB,128=MB,256=MB,512=MB,1024=MB");
         ln_values(m, s, "/set ", "target=which machine,ram=MB,cpu=CPU of the program,limit=instructions,regs=changed | all,base=hex | dec,color=on | off,report=on | off,compiler=for .jex files");
         return m;

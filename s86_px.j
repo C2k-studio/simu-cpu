@@ -80,7 +80,12 @@ void px_steps(i64 n) {
     for k in 0..n {
         if x86_running == 0 { jout << "the program has ended; /reset starts it again\n"; return; }
         for i in 0..16 { old[i] = x86_r[i]; }
-        jout << "0x" << px_hex16(x86_rip) << "  " << px_next_bytes() << "\n";
+        String ins = x86_dis(x86_rip);
+        String raw = "";
+        String hx = "0123456789abcdef";
+        for b in 0..dis_len { i64 v = x86_gm[x86_rip + b] & 255; raw = raw + hx.slice(v >> 4, (v >> 4) + 1) + hx.slice(v & 15, (v & 15) + 1) + " "; }
+        while raw.len < 30 { raw = raw + " "; }
+        jout << "0x" << px_hex16(x86_rip) << "  " << raw << ins << "\n";
         flush_out();
         px_one();
         flush_out();

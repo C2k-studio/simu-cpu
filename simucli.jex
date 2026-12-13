@@ -23,9 +23,10 @@ String read_text_line(bool hidden) {
     return out;
 }
 #import "s86_line"
+#import "s86_dis"                 // the disassembler of /step on x86-64
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
 
-String s86_version() { return "0.6.4"; }
+String s86_version() { return "0.6.5"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;
@@ -86,6 +87,16 @@ void cfg_defaults() {
     cfg_one("report", "off", "a report after every run: off | on");
     cfg_one("compiler", "jexcmp", "what builds a .jex file");
     cfg_one("cc", "cc", "what builds a .c or .s file");
+    cfg_one("model", "generic", "the CPU model inside the family: generic | kirin | snapdragon | apple | cortex | intel | amd");
+    cfg_one("os", "none", "the system the machine runs: windows | linux | other | none");
+    cfg_one("board", "virt", "the board: virt | rpi | pc");
+    cfg_one("disk", "none", "a disk image (a path), none for no disk");
+    cfg_one("boot", "auto", "the boot file (kernel image, bootloader, EFI), auto: the program given");
+    cfg_one("graphics", "none", "none | window | popup (the display of the machine)");
+    cfg_one("audio", "none", "none | null (a sound card that drops the sound)");
+    cfg_one("net", "none", "none | user (a user-mode network)");
+    cfg_one("fps", "60", "the frame rate lock of the window / popup, 1..240");
+    cfg_one("distro_view", "terminal", "terminal | graphics (what /distro opens)");
     cfg_one("theme", "dark", "dark | light | mono | contrast (the tone of the dim text)");
     cfg_one("update", "on", "on | off (once a week the prompt may tell you a newer simucli is out; it never downloads by itself)");
     cfg_one("accepted", "no", "no | yes (the notice of simucli setup was read and accepted)");
@@ -134,6 +145,14 @@ String cfg_wrong(String name, String v) {
     if name == "limit" { if ok { return ""; } return "limit is a number (0: no limit)"; }
     if name == "regs" { if v == "changed" || v == "all" { return ""; } return "regs is changed or all"; }
     if name == "base" { if v == "hex" || v == "dec" { return ""; } return "base is hex or dec"; }
+    if name == "model" { if v == "generic" || v == "kirin" || v == "snapdragon" || v == "apple" || v == "cortex" || v == "intel" || v == "amd" { return ""; } return "model is generic, kirin, snapdragon, apple, cortex, intel or amd"; }
+    if name == "os" { if v == "windows" || v == "linux" || v == "other" || v == "none" { return ""; } return "os is windows, linux, other or none"; }
+    if name == "board" { if v == "virt" || v == "rpi" || v == "pc" { return ""; } return "board is virt, rpi or pc"; }
+    if name == "graphics" { if v == "none" || v == "window" || v == "popup" { return ""; } return "graphics is none, window or popup"; }
+    if name == "audio" { if v == "none" || v == "null" { return ""; } return "audio is none or null"; }
+    if name == "net" { if v == "none" || v == "user" { return ""; } return "net is none or user"; }
+    if name == "fps" { if ok && n >= 1 && n <= 240 { return ""; } return "fps is a number from 1 to 240"; }
+    if name == "distro_view" { if v == "terminal" || v == "graphics" { return ""; } return "distro_view is terminal or graphics"; }
     if name == "theme" { if v == "dark" || v == "light" || v == "mono" || v == "contrast" { return ""; } return "theme is dark, light, mono or contrast"; }
     if name == "update" { if v == "on" || v == "off" { return ""; } return "update is on or off"; }
     if name == "accepted" { if v == "yes" || v == "no" { return ""; } return "accepted is yes or no"; }
@@ -210,6 +229,26 @@ String[] cfg_choices(String name) {
     else if name == "base" { c.push("hex"); c.push("dec"); }
     else if name == "color" || name == "report" { c.push("on"); c.push("off"); }
     else if name == "update" { c.push("on"); c.push("off"); }
+    else if name == "model" {
+        String f = cfg("cpu");
+        c.push("generic");
+        if f != "x86-64" { c.push("kirin"); c.push("snapdragon"); c.push("apple"); c.push("cortex"); }
+        if f != "arm64" { c.push("intel"); c.push("amd"); }
+    }
+    else if name == "os" { c.push("windows"); c.push("linux"); c.push("other"); c.push("none"); }
+    else if name == "board" {
+        String f = cfg("cpu");
+        if f != "x86-64" { c.push("virt"); c.push("rpi"); }
+        if f != "arm64" { c.push("pc"); }
+    }
+    else if name == "disk" { c.push("none"); }
+    else if name == "boot" { c.push("auto"); }
+    else if name == "graphics" { c.push("none"); c.push("window"); c.push("popup"); }
+    else if name == "audio" { c.push("none"); c.push("null"); }
+    else if name == "net" { c.push("none"); c.push("user"); }
+    else if name == "fps" { c.push("24"); c.push("30"); c.push("60"); c.push("90"); c.push("120"); }
+    else if name == "distro_view" { c.push("terminal"); c.push("graphics"); }
+    if name == "ram" || name == "fps" || name == "disk" || name == "boot" { c.push("(type your own)"); }
     else if name == "theme" { c.push("dark"); c.push("light"); c.push("mono"); c.push("contrast"); }
     return c;
 }
@@ -222,30 +261,50 @@ String cfg_mean(String name, String v) {
     if name == "base" { if v == "hex" { return "numbers in hexadecimal"; } return "numbers in decimal"; }
     if name == "color" || name == "report" { if v == "on" { return "yes"; } return "no"; }
     if name == "theme" { if v == "dark" { return "dim text (default)"; } if v == "light" { return "grey text, for a light background"; } if v == "mono" { return "no colour"; } return "bold text"; }
+    if name == "model" { if v == "generic" { return "no particular chip"; } if v == "kirin" { return "Huawei Kirin (Cortex based)"; } if v == "snapdragon" { return "Qualcomm Snapdragon"; } if v == "apple" { return "Apple silicon"; } if v == "cortex" { return "a plain Arm Cortex core"; } if v == "intel" { return "Intel"; } return "AMD"; }
+    if name == "os" { if v == "windows" { return "Windows"; } if v == "linux" { return "Linux"; } if v == "other" { return "another system"; } return "no system: a bare program"; }
+    if name == "board" { if v == "virt" { return "the QEMU style virt board (ARM64)"; } if v == "rpi" { return "Raspberry Pi style (ARM64)"; } return "a PC (x86-64)"; }
+    if name == "disk" { if v == "none" { return "no disk"; } return "a disk image: type the path"; }
+    if name == "boot" { if v == "auto" { return "the program you load"; } return "a boot file: type the path"; }
+    if name == "graphics" { if v == "none" { return "no display"; } if v == "window" { return "a window of the window app"; } return "the popup of the phone app"; }
+    if name == "audio" { if v == "none" { return "no sound card"; } return "a sound card that drops the sound"; }
+    if name == "net" { if v == "none" { return "no network"; } return "a user-mode network (no setup)"; }
+    if name == "fps" { if v == "(type your own)" { return "another number, 1..240"; } return "frames per second"; }
+    if name == "distro_view" { if v == "terminal" { return "a separate simulated terminal (proot style)"; } return "a screen, or the popup of the app"; }
+    if v == "(type your own)" { return "another value"; }
     if name == "update" { if v == "on" { return "tell me (once a week) when a new version is out"; } return "never look"; }
     if name == "accepted" { return "the notice of setup"; }
     return "";
 }
 
+bool g_pick_numbers;                    // the window app: lines come over a pipe from its window, so a picker is a numbered list answered by a line
 bool g_pick_fail;                       // a picker was asked for without a terminal: the program ends with 2
 
 // a key for the picker: -1 when none came in 0.1 s (a bare Esc)
 int pk_key() { return ln_byte(); }
 
-// `/NAME` with no value (CLI-STANDARD 9): a picker on a terminal (arrows, Enter, Esc, a letter jumps; the present value is marked);
-// without a terminal the choices in one line and exit code 2. True when a value was set.
-bool cfg_pick(String name) {
-    i64 k = cfg_find(name + "");
-    if k < 0 { jerr << "simucli: there is no setting " << name << " (/config shows them)\n"; return false; }
-    String[] c = cfg_choices(name + "");
-    if c.len == 0 { jout << "/set " << name << " VALUE    (" << set_help[k] << ")\n"; return false; }
-    String now = set_val[k] + "";
+// one picker (CLI-STANDARD 9): the index of the chosen value, -1 for Esc / nothing. A terminal: arrows (or j/k), Enter, Esc, a letter jumps, the present
+// value is marked *; the window app: a numbered list answered by a line; no terminal: the choices in one line and exit code 2.
+i64 pick_run(String name, String[] c, String now) {
+    if Sys::isatty(0) != 0 && g_pick_numbers {
+        jout << name << " is " << now << ". Choose:\n";
+        for i in 0..c.len { String mark = " "; if c[i] == now { mark = "*"; } jout << "  " << (i + 1) << " " << mark << " " << c[i] << "   " << cfg_mean(name + "", c[i] + "") << "\n"; }
+        jout << "a number, or Enter to keep: ";
+        flush_out();
+        String line = read_prompt_line().trim();
+        if line.len == 0 { return 0 - 1; }
+        bool okn = false;
+        i64 num = number_of(line + "", @okn);
+        if okn && num >= 1 && num <= c.len { return num - 1; }
+        jerr << "simucli: " << line << " is not one of the numbers\n";
+        return 0 - 1;
+    }
     if Sys::isatty(0) != 0 {
         String all = "";
         for i in 0..c.len { if i > 0 { all = all + " | "; } all = all + c[i]; }
         jerr << "simucli: " << name << " needs a value: " << all << "  (now " << now << ")\n";
         g_pick_fail = true;
-        return false;
+        return 0 - 1;
     }
     i64 sel = 0;
     for i in 0..c.len { if c[i] == now { sel = i; } }
@@ -253,7 +312,7 @@ bool cfg_pick(String name) {
     ln_raw(@old, true);
     char rw[64];
     Sys::call(29, 0, 21505, (i64)@rw, 0, 0, 0);
-    rw[0] = rw[0] & 0xFA; rw[1] = rw[1] & 0xFA; rw[12] = rw[12] & 0xF4; rw[23] = 0; rw[22] = 1;       // reads return after 0.1 s
+    rw[0] = rw[0] & 0xFA; rw[1] = rw[1] & 0xFA; rw[12] = rw[12] & 0xF4; rw[23] = 0; rw[22] = 1;
     Sys::call(29, 0, 21506, (i64)@rw, 0, 0, 0);
     jout << name << ":  up/down and Enter choose, Esc leaves, a letter jumps\r\n";
     bool done = false;
@@ -288,8 +347,56 @@ bool cfg_pick(String name) {
         }
     }
     ln_raw(@old, false);
-    if !set { jout << "(nothing changed)\r\n"; return false; }
-    return cfg_set(name + "", c[sel] + "");
+    if !set { jout << "(nothing changed)\r\n"; return 0 - 1; }
+    return sel;
+}
+
+// the value of a choice: "(type your own)" asks a line
+String pick_value(String name, String chosen) {
+    if chosen != "(type your own)" { return chosen + ""; }
+    jout << name << " value: ";
+    flush_out();
+    String line = read_prompt_line().trim();
+    return line + "";
+}
+
+bool cfg_pick(String name) {
+    i64 k = cfg_find(name + "");
+    if k < 0 { jerr << "simucli: there is no setting " << name << " (/config shows them)\n"; return false; }
+    String[] c = cfg_choices(name + "");
+    if c.len == 0 { jout << "/set " << name << " VALUE    (" << set_help[k] << ")\n"; return false; }
+    i64 at = pick_run(name + "", c, set_val[k] + "");
+    if at < 0 { return false; }
+    String v = pick_value(name + "", c[at] + "");
+    if v.len == 0 { return false; }
+    return cfg_set(name + "", v + "");
+}
+
+// `/set` alone (B13): the choices one after the other, the important first; an earlier answer filters the later ones. Esc stops the guide.
+bool guided_set() {
+    String[] topics = "cpu model os board ram disk boot graphics audio net".split(" ");
+    if Sys::isatty(0) != 0 && !g_pick_numbers {
+        jerr << "simucli: /set alone goes through the choices on a terminal; without one: /set NAME VALUE (cpu model os board ram disk boot graphics audio net)\n";
+        g_pick_fail = true;
+        return false;
+    }
+    jout << "The machine, step by step (Esc stops; every answer is saved at once)\n";
+    bool stopped = false;
+    for i in 0..topics.len {
+        if stopped { break; }
+        String nm = topics[i] + "";
+        jout << "\n" << (i + 1) << "/" << topics.len << "  " << nm << "\n";
+        String[] c = cfg_choices(nm + "");
+        i64 at = pick_run(nm + "", c, cfg(nm + ""));
+        if at < 0 { stopped = true; continue; }
+        String v = pick_value(nm + "", c[at] + "");
+        if v.len == 0 { stopped = true; continue; }
+        cfg_set(nm + "", v + "");
+    }
+    jout << "\nsummary:\n";
+    for i in 0..topics.len { String nm = topics[i] + ""; jout << "  " << left_pad(nm + "", 9) << cfg(nm + "") << "\n"; }
+    jout << "to start it:  /boot (the boot file), or /load PROGRAM then /run\n";
+    return true;
 }
 
 bool cfg_set(String name, String value) {
@@ -1356,11 +1463,20 @@ bool command(String line) {
     else if c == "ext" { show_ext(); }
     else if c == "config" { cfg_show(); }
     else if c == "set" {
-        if w.len < 2 { jout << "/set NAME [VALUE]    (/config shows the names; without a value you choose from a list)\n"; }
+        if w.len < 2 { guided_set(); }
         else if w.len < 3 { cfg_pick(w[1] + ""); }
         else { cfg_set(w[1] + "", w[2] + ""); }
     }
     else if c == "defaults" { cfg_defaults(); cfg_save(); jout << "the settings are the first ones again\n"; }
+    else if c == "video" {
+        if w.len < 2 { jout << "video topics: fps\n"; cfg_pick("fps"); }
+        else if w[1] == "fps" { if w.len < 3 { cfg_pick("fps"); } else { cfg_set("fps", w[2] + ""); } }
+        else { jerr << "simucli: video has the topic fps\n"; }
+    }
+    else if c == "distro" && w.len < 2 {
+        cfg_pick("distro_view");
+        if cfg("distro_view") == "graphics" { jout << "graphics needs a screen or the popup of the app: it is kept, and used when one is there; a terminal gets the terminal view\n"; }
+    }
     else if c == "login" || c == "distro" || c == "trace" || c == "cpus" {
         String self = stg(Sys::arg(0));
         String[] a = arr(8);
@@ -1370,7 +1486,7 @@ bool command(String line) {
         if r.is_err() { jerr << "simucli: cannot start " << self << "\n"; }
     }
     else {
-        wrong_word("", "/" + c, "command", "/load /boot /run /step /regs /mem /map /break /stats /reset /info /demo /target /ram /ext /config /set /defaults /dir /cd /pwd /help /exit /login /distro /trace /cpus /version", "/help (type / for the list)");
+        wrong_word("", "/" + c, "command", "/load /boot /run /step /regs /mem /map /break /stats /reset /info /demo /target /ram /ext /config /set /video /defaults /dir /cd /pwd /help /exit /login /distro /trace /cpus /version", "/help (type / for the list)");
     }
     return true;
 }
