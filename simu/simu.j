@@ -2328,9 +2328,10 @@ String sm_load_now() {
 
 String sm_place(char^ file, i64 fsize) {
     bool elf = fsize >= 64 && file[0] == 127 && file[1] == 'E' && file[2] == 'L' && file[3] == 'F';
+    if fsize >= 64 && file[0] == 'M' && file[1] == 'Z' { return sm_path + " is a Windows program (PE): the prompt loads ARM64 programs only; run it with  simucli run " + sm_path; }
     if !elf { return sm_path + " is not a program (ELF)"; }
     i64 machine = (file[18] & 255) | ((file[19] & 255) << 8);
-    if machine == 62 { return "this is an x86-64 program; simu simulates ARM64 now (x86-64 comes next)"; }
+    if machine == 62 { return "this is an x86-64 program: the prompt loads ARM64 programs only; run it with  simucli run FILE"; }
     if machine != 183 || file[4] != 2 { return "this is not an ARM64 (64-bit) program"; }
     i64 etype = (file[16] & 255) | ((file[17] & 255) << 8);
     if etype != 2 { return "this program is dynamic (it needs a loader and libraries); static programs run"; }
