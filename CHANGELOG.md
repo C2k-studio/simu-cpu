@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3 (2026-12-13)
+* **Added: `simucli_wingui.exe`**, the window app for Windows (the prompt in a window of its own, no console window; the source of the friend, `gui/simucli_gui_one.part`). It needs the compiler of Jexcmp after 1.2.49.1 (a PE that calls USER32 / GDI32 is a window program). Built, not run on Windows by the builder; the friend ran the same source on Windows 11.
+* The files of 0.6.2 are built again with the new compiler (heap tables by a function: about 1.7 KB smaller programs).
+
 ## 0.6.2 (2026-12-13)
 * **Added:** the prompt works on x86-64 and Windows programs: `/load`, `/step`, `/regs`, `/mem`, `/break`, `/run`, `/reset`, `/info` (new part `s86_px.j`, over the x86-64 core and siwin). Before, `/load` of a Windows or x86-64 file said "not a program (ELF)".
 
