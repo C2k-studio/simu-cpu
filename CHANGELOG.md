@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **Added:** the prompt works on x86-64 and Windows programs: `/load`, `/step`, `/regs`, `/mem`, `/break`, `/run`, `/reset`, `/info` (new part `s86_px.j`, over the x86-64 core and siwin). Before, `/load` of a Windows or x86-64 file said "not a program (ELF)".
+
 ## 0.6.1 (2026-12-12)
 * **Added: the file for Windows 10 / 11** (`simucli-win10_11.exe`, `-target win64`) in the release, next to ARM64, ARM32 and x86-64 Linux. Checked on Windows by the owner.
 

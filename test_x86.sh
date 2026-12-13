@@ -33,5 +33,11 @@ rc=0; "$S" run --limit 100 "$T/cli" >/dev/null 2>"$T/lim.err" || rc=$?; [ "$rc" 
 rc=0; "$S" run --limit 0 "$T/cli" >/dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] || fail "--limit 0 is refused ($rc)"
 rc=0; "$S" info tests/rt.h >/dev/null || rc=$?; [ "$rc" = 1 ] || fail "info of a file that is not a program is 1"
 [ -x /system/bin/sh ] && { "$S" info /system/bin/sh | grep -q "can run   no" || fail "a dynamic program: can run no"; }
+# the prompt over the x86-64 core: /load /step /regs /run /break /mem /reset
+printf '/load %s\n/step 2\n/regs\n/break 0\n/mem 0x400000 8\n/run\n/reset\n/exit\n' "$T/cli" | "$S" >"$T/px.out" 2>&1
+grep -q "an x86-64 Linux program" "$T/px.out" || fail "prompt: /load of an x86-64 program"
+grep -q "^rip 0x" "$T/px.out" || fail "prompt: /regs of an x86-64 program"
+grep -q "ended with the code" "$T/px.out" || fail "prompt: /run of an x86-64 program"
+grep -q "break point 0x0" "$T/px.out" || fail "prompt: /break of an x86-64 program"
 echo "passed $ok, failed $bad"; [ $bad = 0 ]
 echo "simucli x86-64 tests: ok"

@@ -23,6 +23,7 @@ String read_text_line(bool hidden) {
     return out;
 }
 #import "s86_line"
+#import "s86_px"                  // the prompt over the x86-64 core and siwin
 
 String s86_version() { return "0.6.1"; }
 
@@ -578,6 +579,8 @@ bool open_program(String name) {
         m_built = true;
     }
     if m_args.len == 0 { m_args.push(path + ""); }
+    px_on = false;
+    if px_is(m_elf + "") { m_loaded = px_open(m_elf + "", m_args); return m_loaded; }
     bool ok = false;
     i64 ram = number_of(cfg("ram"), @ok);
     bool bare = m_boot;
@@ -596,6 +599,12 @@ bool told(String why) {
 }
 
 void say_loaded() {
+    if px_on {
+        String kind = "an x86-64 Linux program";
+        if px_windows() { kind = "a Windows program (siwin)"; }
+        jout << "loaded " << m_source << ": " << kind << ", starts at 0x" << tohex(x86_rip) << "\n";
+        return;
+    }
     String what = "a Linux ARM64 program";
     if Simu::board() { what = "a bare ARM64 program on the empty machine (RAM " + cfg("ram") + " MB)"; }
     jout << "loaded " << m_source << ": " << what << ", starts at " << num_text(Simu::pc()) << "\n";
@@ -621,6 +630,19 @@ void report() {
 
 // run until the program ends, a break point or the limit; false: it stopped before the end
 bool go_run() {
+    if px_on {
+        if px_ended() { jout << "the program has ended; /reset starts it again\n"; return true; }
+        bool okp = false;
+        i64 lim = number_of(cfg("limit"), @okp);
+        i64 t1 = Time::now_ms();
+        flush_out();
+        i64 wy = px_run(lim);
+        i64 ms1 = Time::now_ms() - t1;
+        if wy == 1 { jout << "\n[stopped at the break point 0x" << tohex(x86_rip) << " after " << x86_icount << " instructions]\n"; return false; }
+        if wy == 2 { jout << "\n[stopped: the limit of " << lim << " instructions (/set limit 0 for none)]\n"; return false; }
+        jout << dim("[ended with the code " + stg(x86_exit_code) + ": " + stg(x86_icount) + " instructions, " + stg(ms1) + " ms]") << "\n";
+        return true;
+    }
     if Simu::ended() { jout << "the program has ended; /reset starts it again\n"; return true; }
     bool ok = false;
     i64 limit = number_of(cfg("limit"), @ok);
@@ -656,6 +678,7 @@ void show_map() {
 }
 
 void show_regs() {
+    if px_on { px_regs(); return; }
     String line = "";
     for i in 0..31 {
         String one = right_pad("x" + stg(i), 4) + right_pad(num_text(Simu::reg(i)), 15);
@@ -670,6 +693,7 @@ void show_regs() {
 String word_hex(i64 w) { String f = Simu::hex(w); return f.slice(8, 16); }
 
 void do_steps(i64 n) {
+    if px_on { px_steps(n); return; }
     i64 old[32];
     for k in 0..n {
         if Simu::ended() { jout << "the program has ended; /reset starts it again\n"; return; }
@@ -692,6 +716,7 @@ void do_steps(i64 n) {
 }
 
 void show_mem(i64 a, i64 n) {
+    if px_on { px_mem(a, n); return; }
     if n < 1 { n = 64; }
     if n > 4096 { n = 4096; }
     i64 at = a;
@@ -712,6 +737,13 @@ void show_mem(i64 a, i64 n) {
 
 void info() {
     if !m_loaded { jout << "nothing is loaded: /load FILE, or /demo\n"; return; }
+    if px_on {
+        jout << m_source << ": an x86-64 program" << "\n";
+        jout << "now at 0x" << tohex(x86_rip) << ", " << x86_icount << " instructions run\n";
+        if px_ended() { jout << "it has ended (code " << x86_exit_code << "); /reset starts again\n"; }
+        for i in 0..px_nbreak { jout << "break point 0x" << tohex(px_break[i]) << "\n"; }
+        return;
+    }
     String what = "a Linux ARM64 program";
     if Simu::board() { what = "a bare program on the empty machine"; }
     jout << m_source << ": " << what << "\n";
@@ -738,7 +770,7 @@ void help() {
     jout << "  /dir [DIR]    what is in a folder\n";
     jout << "  /cd DIR       go to a folder\n";
     jout << "  /pwd          where am I\n";
-    jout << "  /load FILE    a .jex or a program\n";
+    jout << "  /load FILE    a .jex or a program (ARM64, x86-64, Windows .exe)\n";
     jout << "  /boot FILE    on the empty machine\n";
     jout << "  /run          run it\n";
     jout << "  /step [N]     one instruction\n";
@@ -1174,7 +1206,7 @@ bool command(String line) {
     else if c == "pwd" { jout << current_folder() << "\n"; }
     else if c == "demo" { m_boot = false; if open_demo() { say_loaded(); jout << "now try  /step 3  or  /run\n"; } }
     else if c == "run" { if need() { go_run(); } }
-    else if c == "reset" { if need() { m_loaded = told(Simu::reload()); if m_loaded { say_loaded(); } } }
+    else if c == "reset" { if need() && px_on { m_loaded = px_open(px_path + "", px_args); if m_loaded { say_loaded(); } } else if need() { m_loaded = told(Simu::reload()); if m_loaded { say_loaded(); } } }
     else if c == "step" || c == "s" {
         if need() {
             i64 n = 1;
@@ -1197,6 +1229,16 @@ bool command(String line) {
         }
     }
     else if c == "break" {
+        if px_on {
+            if w.len > 1 && w[1] == "off" { px_nbreak = 0; jout << "no break points\n"; return true; }
+            if w.len < 2 { for i in 0..px_nbreak { jout << "0x" << tohex(px_break[i]) << "\n"; } if px_nbreak == 0 { jout << "/break ADDRESS\n"; } return true; }
+            bool okx = false;
+            i64 ax = number_of(w[1] + "", @okx);
+            if !okx { jout << "/break ADDRESS    /break 0x401000\n"; return true; }
+            if px_nbreak < 32 { px_break[px_nbreak] = ax; px_nbreak += 1; }
+            jout << "break point 0x" << tohex(ax) << "\n";
+            return true;
+        }
         if w.len > 1 && w[1] == "off" { Simu::clear_breaks(); jout << "no break points\n"; return true; }
         if w.len < 2 { for i in 0..Simu::breaks() { jout << num_text(Simu::break_at(i)) << "\n"; } if Simu::breaks() == 0 { jout << "/break ADDRESS\n"; } return true; }
         bool ok = false;
