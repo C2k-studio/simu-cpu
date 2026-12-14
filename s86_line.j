@@ -259,11 +259,15 @@ String read_prompt_line() {
             if menu.len > 0 && !whole && !typed_value {
                 String chosen = menu[sel] + "";
                 s = ln_name_of(chosen);
-                if chosen.find("+|") >= 0 { s = s + " "; }
-                at = s.len;
-                sel = 0;
+                if chosen.find("+|") >= 0 {
+                    s = s + " ";                                // it takes a value: the list of values opens
+                    at = s.len;
+                    sel = 0;
+                    ln_draw(s, at, ln_match(s), 0);
+                    continue;
+                }
+                at = s.len;                                     // a command with nothing to add (or a value of the list): Enter runs it at once, as in Claude Code
                 ln_draw(s, at, ln_match(s), 0);
-                continue;
             }
             break;
         }

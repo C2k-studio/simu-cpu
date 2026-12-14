@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **Changed: Enter on a row of the command list runs it at once** (`/pw` + Enter runs `/pwd`), as the list of Claude Code does. A command that takes a value (`/ram`, `/video` ...) still opens the list of its values first. Before, Enter only typed the command and a second Enter ran it.
+
 ## 0.6.5 (2026-12-13)
 The friend's work, reviewed and merged by the assistant.
 * **Added: `/step` on an x86-64 program shows the instruction as text** (`0x401000  48 89 e5   mov rbp, rsp`), not only its bytes (new part `s86_dis.j`: the integer set that jexcmp writes, shifts, mul / div, jumps, calls, setcc / cmov, movzx / movsx, the string operations and the common SSE / SSE2 moves and arithmetic; an unknown opcode says "(not disassembled)"). Checked against objdump on 129 different instructions of a real program: 0 different.
