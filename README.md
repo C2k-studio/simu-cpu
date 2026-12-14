@@ -92,7 +92,7 @@ sh test.sh
 ```
 
 ## Install
-In exshell: `ex install simucli`. Anywhere on Linux ARM64 (a phone with Termux too) or Linux x86-64 (a PC, **WSL on Windows** too), from the releases of this repository (the script picks `simucli` or `simucli-linux-x86_64`):
+In exshell: `cnf install simucli`. Anywhere on Linux ARM64 (a phone with Termux too) or Linux x86-64 (a PC, **WSL on Windows** too), from the releases of this repository (the script picks `simucli` or `simucli-linux-x86_64`):
 ```
 curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu-cpu/main/install.sh | sh
 ```
