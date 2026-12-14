@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.6 (2026-12-14)
 * **Changed: Enter on a row of the command list runs it at once** (`/pw` + Enter runs `/pwd`), as the list of Claude Code does. A command that takes a value (`/ram`, `/video` ...) still opens the list of its values first. Before, Enter only typed the command and a second Enter ran it.
 
 ## 0.6.5 (2026-12-13)

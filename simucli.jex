@@ -26,7 +26,7 @@ String read_text_line(bool hidden) {
 #import "s86_dis"                 // the disassembler of /step on x86-64
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
 
-String s86_version() { return "0.6.5"; }
+String s86_version() { return "0.6.6"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;
