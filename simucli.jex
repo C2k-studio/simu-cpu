@@ -6,6 +6,7 @@
 // PROG is a .jex source (built with jexcmp) or an ARM64 static program: a Linux program, or a bare one (#target virt) that runs on the empty machine.
 #import <stdlib>
 #import "simu"                  // the engine: https://github.com/C2k-studio/simu-cpu/tree/main/simu  (the folder simu/ of this repository; build.sh finds it)
+#import <menu>
 #import "x86"                   // the x86-64 core of the engine (it came from the tool jx86)
 
 bool g_eof;
@@ -26,7 +27,7 @@ String read_text_line(bool hidden) {
 #import "s86_dis"                 // the disassembler of /step on x86-64
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
 
-String s86_version() { return "0.6.6"; }
+String s86_version() { return "0.6.7"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;
@@ -981,6 +982,7 @@ void help() {
     jout << "  /config       settings\n";
     jout << "  /set N [V]    change (no V: pick)\n";
     jout << "  /defaults     forget settings\n";
+    jout << "  /menu         find a command (type to find)\n";
     jout << "  /exit         leave\n\n";
     jout << "As commands:\n";
     jout << "  simucli [OPTIONS] FILE [ARGS]\n";
@@ -1365,6 +1367,27 @@ i64 distro_cli(String[] a) {                                      // a[2] is the
     return 0;
 }
 
+// /menu: the commands of the prompt to find and choose (a palette: type to find). A command that needs nothing more runs at once; the others say how to type them.
+String menu_items() {
+    return "dir\twhat is in a folder\ncd\tgo to a folder\npwd\twhere am I\nload\ta .jex or a program\nboot\ton the empty machine\nrun\trun it\nstep\tone instruction\nregs\tthe registers\nmem\tmemory at an address\nmap\tthe memory map\nbreak\tstop at an address\nstats\trun and report\nreset\tstart again\ninfo\twhat is loaded\ndemo\ttry it now\ntarget\twhich machine\nram\tmemory\next\tdevices\nconfig\tsettings\nset\tchange a setting\ndefaults\tforget settings\nexit\tleave";
+}
+
+// the commands that need nothing more than their name
+bool menu_runs_alone(String c) {
+    return c == "pwd" || c == "run" || c == "regs" || c == "map" || c == "stats" || c == "reset" || c == "info" || c == "demo" || c == "config" || c == "defaults" || c == "exit" || c == "dir" || c == "step" || c == "target" || c == "ram" || c == "ext";
+}
+
+bool menu_command() {
+    String items = menu_items();
+    i64 r = Menu::palette("simucli: find a command", items);
+    if r < 0 { return true; }
+    String[] lines = items.split("\n");
+    String c = Menu::label_of(lines[r] + "") + "";
+    if menu_runs_alone(c) { return command("/" + c); }
+    jout << "type  /" << c << " ... (/help " << c << ")\n";
+    return true;
+}
+
 // one line of the prompt; false: leave
 bool command(String line) {
     String[] w = arr(8);
@@ -1381,6 +1404,7 @@ bool command(String line) {
         c = w[0] + "";
     }
     if c == "exit" || c == "quit" || c == "q" { return false; }
+    if c == "menu" { return menu_command(); }
     if c == "help" && w.len > 1 { String t = w[1] + ""; cli_help(t + ""); }
     else if c == "help" || c.len == 0 { help(); }
     else if w.len > 1 && w[1] == "--help" { cli_help(c + ""); }

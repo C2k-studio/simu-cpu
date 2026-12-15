@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.7 (2026-12-15)
+* **Added: `/menu`** at the prompt: a palette of the commands (type to find: the letters in order, the best first; Enter). A command that needs nothing more runs at once, the others say how to type them. Uses the library `menu` (CLI-STANDARD section 12). The build needs it: `jex lib install menu`.
+
 ## 0.6.6 (2026-12-14)
 * **Changed: Enter on a row of the command list runs it at once** (`/pw` + Enter runs `/pwd`), as the list of Claude Code does. A command that takes a value (`/ram`, `/video` ...) still opens the list of its values first. Before, Enter only typed the command and a second Enter ran it.
 

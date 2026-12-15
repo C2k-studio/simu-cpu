@@ -96,7 +96,7 @@ In exshell: `cnf install simucli`. Anywhere on Linux ARM64 (a phone with Termux 
 ```
 curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu-cpu/main/install.sh | sh
 ```
-`wget -qO-` or `jurl -fsSL` work in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.2.2`.
+`wget -qO-` or `cgate -fsSL` work in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.2.2`.
 The program is also on the [releases page](https://github.com/C2k-studio/simu-cpu/releases) with its SHA-256.
 To build a `.jex` source you need the compiler [Jexcmp](https://github.com/C2k-studio/Jexcmp) (`jexcmp`).
 
