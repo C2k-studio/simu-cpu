@@ -6,7 +6,7 @@
 
 **Run a program on a simulated CPU and look inside.** simucli is a command line tool and its engine [**simu**](simu/README.md): step one instruction, read the registers
 and the memory, stop at an address, see in words what a program did, and boot a program on an **empty machine** with no operating system, which is
-the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio/Jexcmp). It runs on an ARM64 Linux system (a phone with Termux or exshell works) and on Linux x86-64 (also WSL).
+the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio/Jexcmp). It runs on an ARM64 Linux system (a phone with Termux or cmf works) and on Linux x86-64 (also WSL).
 
 | CPU | now | next |
 |---|---|---|
@@ -93,7 +93,7 @@ sh test.sh
 ```
 
 ## Install
-In exshell: `cnf install simucli`. Anywhere on Linux ARM64 (a phone with Termux too) or Linux x86-64 (a PC, **WSL on Windows** too), from the releases of this repository (the script picks `simucli` or `simucli-linux-x86_64`):
+In cmf: `cnf install simucli`. Anywhere on Linux ARM64 (a phone with Termux too) or Linux x86-64 (a PC, **WSL on Windows** too), from the releases of this repository (the script picks `simucli` or `simucli-linux-x86_64`):
 ```
 curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu-cpu/main/install.sh | sh
 ```

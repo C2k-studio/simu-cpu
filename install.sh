@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh -- download simucli from the releases of github.com/C2k-studio/simu-cpu, check its SHA-256 and put it in a folder.
 #   curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu-cpu/main/install.sh | sh
-# Options (after `sh -s --`): --dir FOLDER (default: $PREFIX/bin on Termux and exshell, else ~/.local/bin), --version X.Y.Z (default: the latest)
+# Options (after `sh -s --`): --dir FOLDER (default: $PREFIX/bin on Termux and cmf, else ~/.local/bin), --version X.Y.Z (default: the latest)
 # SIMU86_BASE=URL downloads from another place (a mirror, or file:///folder).
 set -eu
 REPO="C2k-studio/simu-cpu"
@@ -15,9 +15,9 @@ while [ $# -gt 0 ]; do
         *) echo "install: unknown option '$1' (try --help)"; exit 1 ;;
     esac
 done
-# exshell: the folder of the commands belongs to the system there (a plain cp or mv into it asks for root): ex is the one that writes in it
-if [ -n "${EXSHELL:-}" ] && [ -z "$DIR" ] && command -v ex >/dev/null 2>&1; then
-    echo "install: this is exshell: ex installs simucli ( ex install simucli )"
+# cmf: the folder of the commands belongs to the system there (a plain cp or mv into it asks for root): ex is the one that writes in it
+if [ -n "${CMF:-}" ] && [ -z "$DIR" ] && command -v ex >/dev/null 2>&1; then
+    echo "install: this is cmf: ex installs simucli ( ex install simucli )"
     [ -z "$VERSION" ] || echo "install: ex takes the newest version (--version is ignored here)"
     exec ex install -y simucli
 fi
