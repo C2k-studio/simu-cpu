@@ -55,6 +55,7 @@ simucli> /run
 | `/info` | what is loaded and where it is |
 | `/demo` | a small empty-machine program |
 | `/config`, `/set NAME [VALUE]`, `/defaults` | the settings (`/set ram` alone gives a list to choose from) |
+| `/menu` | a palette of the commands: type to find, Enter (library `menu`) |
 | `/help`, `/exit` | |
 
 The same words work as commands: `simucli [run] PROGRAM [ARGS]`, `simucli boot KERNEL`, `simucli stats PROGRAM`, `simucli demo`, `simucli config`, `simucli set NAME VALUE`, `simucli help`.
