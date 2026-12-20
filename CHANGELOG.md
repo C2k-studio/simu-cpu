@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **Added: `simucli_wingui.exe` again** (it was left out of 0.6.10 and 0.6.11 by mistake): the window app for Windows is built by `release.sh` from the friend's source, now kept in `gui/` (`simucli_gui_one.part`, `build-one.sh`). It is built with the compiler of the day; **not tried on a real Windows** (simucli cannot run it yet: its Windows layer lacks `CreatePipe`, `CreateThread`, `CreateProcess` and USER32 / GDI32).
+
 ## 0.6.11 (2026-12-20)
 * **Added (owner, 2026-12-20): the cache of builds and `/fload`.** A `.jex` that was built once is kept in `~/.config/simucli/cache/` (key = hash of the source, the `.j` files beside it and the compiler version): the next `/load` of the same source starts at once. `/recent` lists the last 20 loads, `/fload [N|NAME]` loads one again, `/save NAME` names the loaded program and typing `NAME` alone at the prompt loads it, `distro NAME` and `load NAME` bring in a saved name too; `/cache` counts and `/cache clear` empties, `/set cache off` builds every time.
 

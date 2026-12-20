@@ -1,0 +1,57 @@
+// gui0: step 0 of the window app: a window (the class STATIC of the system: no window procedure of ours), a text in it, the keys, the close.
+// Windows only (-target win64). syscall(65536 + i, a0 .. a5) calls the i-th import; syscall(131072 + i, @args) takes up to 12 arguments from an array.
+#import <stdlib>
+#define CREATE 131131
+#define PEEK 65596
+#define TRANSLATE 65597
+#define DISPATCH 65598
+#define GETDC 65600
+#define RELEASEDC 65601
+#define DESTROY 65602
+#define ISWINDOW 65603
+#define TEXTOUT 65607
+#define SLEEP 65560
+
+// a UTF-16 text from an ASCII one (enough for this probe)
+void wide(char^ s, char^ w) {
+    i64 i = 0;
+    while s[i] != 0 { w[2 * i] = s[i]; w[2 * i + 1] = 0; i += 1; }
+    w[2 * i] = 0; w[2 * i + 1] = 0;
+}
+
+i64 main() {
+    char cls[32]; char title[64]; char hello[64];
+    wide("STATIC", @cls);
+    wide("simucli window probe", @title);
+    wide("hello from Jex", @hello);
+    i64 a[12];
+    a[0] = 0; a[1] = (i64)@cls; a[2] = (i64)@title;
+    a[3] = 0x10CF0000;                       // WS_VISIBLE | WS_OVERLAPPEDWINDOW
+    a[4] = 100; a[5] = 100; a[6] = 640; a[7] = 360;
+    a[8] = 0; a[9] = 0; a[10] = 0; a[11] = 0;
+    i64 hwnd = syscall(CREATE, (i64)@a);
+    jout << "window " << (hwnd != 0) << nl;
+    if hwnd == 0 { return 1; }
+    char msg[64];
+    i64 keys = 0;
+    i64 t = 0;
+    while t < 150 {                           // about 1.5 seconds, then the program closes the window itself
+        while syscall(PEEK, (i64)@msg, 0, 0, 0, 1) != 0 {          // PM_REMOVE
+            i64 m = 0;
+            m = (i64)msg[8] & 255; m = m | (((i64)msg[9] & 255) << 8);
+            if m == 0x102 { keys += 1; }
+            syscall(TRANSLATE, (i64)@msg);
+            syscall(DISPATCH, (i64)@msg);
+        }
+        if syscall(ISWINDOW, hwnd) == 0 { break; }
+        i64 dc = syscall(GETDC, hwnd);
+        syscall(TEXTOUT, dc, 20, 20, (i64)@hello, 14);
+        syscall(RELEASEDC, hwnd, dc);
+        syscall(SLEEP, 10);
+        t += 1;
+    }
+    jout << "keys " << keys << nl;
+    syscall(DESTROY, hwnd);
+    jout << "closed " << (syscall(ISWINDOW, hwnd) == 0) << nl;
+    return 42;
+}

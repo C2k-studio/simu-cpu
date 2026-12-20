@@ -1,0 +1,172 @@
+#define CREATE 131131
+#define PEEK 65596
+#define TRANSLATE 65597
+#define DISPATCH 65598
+#define GETDC 65600
+#define RELEASEDC 65601
+#define DESTROY 65602
+#define ISWINDOW 65603
+#define TEXTOUT 65607
+#define SELECTOBJ 65611
+#define STOCKOBJ 65613
+#define SLEEP 65560
+#define CLOSEH 65545
+#define CREATEPROC 131107
+#define CREATEPIPE 65572
+#define SETHANDLEINFO 65573
+#define READFILE 65539
+#define WRITEFILE 65538
+#define WAITOBJ 65574
+#define COLS 80
+#define ROWS 24
+
+char cells[COLS * ROWS * 2];
+char outbuf[262144];
+i64 wpos;                 // written by the reading thread
+i64 rpos;                 // read by the window loop
+i64 done;                 // the thread sets it when the pipe ends
+i64 hwnd; i64 rd; i64 wr;
+char msg[64];
+i64 cx; i64 cy;
+i64 esc;                  // 0 text, 1 after ESC, 2 inside ESC [ ...
+
+void wide(char^ s, char^ w) {
+    i64 i = 0;
+    while s[i] != 0 { w[2 * i] = s[i]; w[2 * i + 1] = 0; i += 1; }
+    w[2 * i] = 0; w[2 * i + 1] = 0;
+}
+void clear_row(i64 r) {
+    i64 i = 0;
+    while i < COLS { cells[2 * (r * COLS + i)] = ' '; cells[2 * (r * COLS + i) + 1] = 0; i += 1; }
+}
+void scroll() {
+    i64 r = 1;
+    while r < ROWS {
+        i64 i = 0;
+        while i < COLS * 2 { cells[(r - 1) * COLS * 2 + i] = cells[r * COLS * 2 + i]; i += 1; }
+        r += 1;
+    }
+    clear_row(ROWS - 1);
+}
+void newline() { cx = 0; cy += 1; if cy >= ROWS { scroll(); cy = ROWS - 1; } }
+void put_char(i64 c) {
+    if esc == 1 { if c == '[' { esc = 2; } else { esc = 0; } return; }
+    if esc == 2 { if c >= 64 && c <= 126 { esc = 0; } return; }
+    if c == 27 { esc = 1; return; }
+    if c == 10 { newline(); return; }
+    if c == 13 { cx = 0; return; }
+    if c == 8 { if cx > 0 { cx -= 1; } return; }
+    if c == 9 { while (cx & 7) != 0 { put_char(' '); } put_char(' '); return; }
+    if c < 32 { return; }
+    if c > 126 { c = '?'; }
+    if cx >= COLS { newline(); }
+    cells[2 * (cy * COLS + cx)] = c; cells[2 * (cy * COLS + cx) + 1] = 0;
+    cx += 1;
+}
+void flush() {
+    i64 dc = syscall(GETDC, hwnd);
+    syscall(SELECTOBJ, dc, syscall(STOCKOBJ, 16));
+    i64 r = 0;
+    while r < ROWS { syscall(TEXTOUT, dc, 4, 4 + 16 * r, (i64)@cells + 2 * r * COLS, COLS); r += 1; }
+    syscall(RELEASEDC, hwnd, dc);
+}
+void reader(void^ arg) {
+    char b[512];
+    i64 got = 0;
+    while true {
+        i64 ok = syscall(READFILE, rd, (i64)@b, 512, (i64)@got, 0);
+        if ok == 0 || got <= 0 { break; }
+        i64 i = 0;
+        while i < got { outbuf[wpos & 262143] = b[i]; wpos += 1; i += 1; }
+    }
+    done = 1;
+}
+void send(char^ s, i64 n) {
+    i64 w = 0;
+    syscall(WRITEFILE, wr, (i64)s, n, (i64)@w, 0);
+}
+
+char hist[32 * 256];          // the lines that were sent (a ring of 32), for the keys Up and Down
+i64 hn;                       // how many were sent
+i64 hat;                      // where Up / Down is now (hn = the new line)
+
+// replaces the text of the line that is typed (the grid and `line`) with the history entry h (or an empty line)
+i64 recall(char^ line, i64 ll, i64 h) {
+    while ll > 0 { ll -= 1; put_char(8); put_char(' '); put_char(8); }
+    if h >= hn { return 0; }
+    char^ e = @hist + (h & 31) * 256;
+    i64 n = 0;
+    while e[n] != 0 && n < 250 { line[n] = e[n]; put_char(e[n]); n += 1; }
+    return n;
+}
+
+void engine(void^ arg) {
+    simucli_main();                                          // the whole of simucli, with its input and output on the two pipes
+    done = 1;
+}
+
+i64 main() {
+    char sa[24];
+    i64 z = 0; while z < 24 { sa[z] = 0; z += 1; }
+    sa[0] = 24; sa[16] = 1;
+    i64 inr = 0; i64 inw = 0; i64 outr = 0; i64 outw = 0;
+    syscall(CREATEPIPE, (i64)@inr, (i64)@inw, (i64)@sa, 0);
+    syscall(CREATEPIPE, (i64)@outr, (i64)@outw, (i64)@sa, 0);
+    rd = outr; wr = inw;
+    i64^ gw = (i64^)__gl();
+    gw[6] = inr; gw[7] = outw; gw[8] = outw;                  // the standard handles of the engine (rt_handle reads these words)
+    char cls[32]; char title[64];
+    wide("STATIC", @cls); wide("simucli", @title);
+    i64 c[12];
+    c[0] = 0; c[1] = (i64)@cls; c[2] = (i64)@title; c[3] = 0x10CF0000;
+    c[4] = 60; c[5] = 60; c[6] = 680; c[7] = 440; c[8] = 0; c[9] = 0; c[10] = 0; c[11] = 0;
+    hwnd = syscall(CREATE, (i64)@c);
+    if hwnd == 0 { return 1; }
+    i64 z2 = 0; while z2 < ROWS { clear_row(z2); z2 += 1; }
+    Thread th = create(reader, null);
+    Thread te = create(engine, null);
+    char line[256]; i64 ll = 0;
+    i64 idle = 0;
+    while true {
+        while syscall(PEEK, (i64)@msg, 0, 0, 0, 1) != 0 {
+            i64 m = ((i64)msg[8] & 255) | (((i64)msg[9] & 255) << 8);
+            if m == 0x100 {                                          // WM_KEYDOWN: Up (38) and Down (40) walk the history
+                i64 vk = ((i64)msg[16] & 255);
+                if vk == 38 && hat > 0 && hat > hn - 32 { hat -= 1; ll = recall(@line, ll, hat); }
+                else if vk == 40 && hat < hn { hat += 1; ll = recall(@line, ll, hat); }
+            }
+            if m == 0x102 {
+                i64 k = ((i64)msg[16] & 255) | (((i64)msg[17] & 255) << 8);
+                if k == 13 {
+                    put_char(10); line[ll] = 10; send(@line, ll + 1);
+                    if ll > 0 { i64 hz = 0; while hz < ll { hist[(hn & 31) * 256 + hz] = line[hz]; hz += 1; } hist[(hn & 31) * 256 + ll] = 0; hn += 1; }
+                    hat = hn; ll = 0;
+                }
+                else if k == 8 { if ll > 0 { ll -= 1; put_char(8); put_char(' '); put_char(8); } }
+                else if k >= 32 && k < 127 && ll < 250 { line[ll] = k; ll += 1; put_char(k); }
+            }
+            syscall(TRANSLATE, (i64)@msg);
+            syscall(DISPATCH, (i64)@msg);
+        }
+        if syscall(ISWINDOW, hwnd) == 0 { break; }
+        i64 got = 0;
+        while rpos < wpos { put_char((i64)outbuf[rpos & 262143] & 255); rpos += 1; got = 1; }
+        if got == 1 { flush(); idle = 0; } else { idle += 1; }
+        if done == 1 && rpos >= wpos { flush(); if idle > 200 { break; } }
+        syscall(SLEEP, 15);
+    }
+    i64^ gx = (i64^)__gl();
+    gx[6] = 0; gx[7] = 0; gx[8] = 0;                         // the console again (the dump of the grid below is for a test)
+    jerr << "wpos " << wpos << " done " << done << " cx " << cx << " cy " << cy << nl;
+    i64 rr = 0;                                              // the text of the grid goes to the output at the end (a test reads it)
+    while rr < ROWS {
+        String t = "";
+        i64 cc = 0;
+        while cc < COLS { t.push(cells[2 * (rr * COLS + cc)]); cc += 1; }
+        while t.len > 0 && t[t.len - 1] == ' ' { t.pop(); }
+        if t.len > 0 { jout << t << nl; }
+        rr += 1;
+    }
+    syscall(DESTROY, hwnd);
+    return 0;
+}
