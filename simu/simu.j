@@ -90,7 +90,7 @@ void sm_tty_raw_on() {
     char t[64];
     Sys::call(29, 0, 21505, (i64)@t, 0, 0, 0);                // TCGETS
     for i in 0..64 { sm_tty_saved[i] = t[i]; }
-    t[12] = t[12] & 244;                                      // lflag: ECHO (8) and ICANON (2) off, ISIG stays (Ctrl-C ends jemu)
+    t[12] = t[12] & 245;                                      // lflag: ECHO (8) and ICANON (2) off, ISIG stays: Ctrl-C comes as the signal, run() stops at the next check
     Sys::call(29, 0, 21506, (i64)@t, 0, 0, 0);                // TCSETS
     sm_tty_changed = true;
 }
@@ -685,7 +685,8 @@ i64 sm_uart_ld(i64 addr) {
                     return 0x90;                                       // no key: the touch is in the registers of the touch device; the system looks at them
                 } else if n2 > 0 { sm_rx_byte = 27; sm_rx_pending = one[0] & 255; sm_rx_has_pending = true; sm_rx_have = true; return 0x80; }
             }
-            if n <= 0 { sm_rx_byte = 4; } else { sm_rx_byte = one[0] & 255; }
+            if n <= 0 && std_sig_seen[2] == 1 { sm_done = 1; sm_exit_code = 130; sm_rx_byte = 4; }      // Ctrl-C while the machine waits for a key: it ends
+            else if n <= 0 { sm_rx_byte = 4; } else { sm_rx_byte = one[0] & 255; }
             sm_rx_have = true;
         }
         return 0x80;
@@ -2458,15 +2459,22 @@ struct Simu {
         i64 start = sm_icount;
         if sm_is_board { sm_tty_raw_on(); }
         i64 why = 0;
+        std_sig_seen[2] = 0;
+        Signal::watch(2);                                         // Ctrl-C stops the run (it does not end simucli)
         if sm_breaks.len == 0 && limit == 0 {
-            while sm_done == 0 { sm_step(); }
+            while sm_done == 0 {
+                sm_step();
+                if (sm_icount & 1023) == 0 && std_sig_seen[2] == 1 { why = 3; break; }
+            }
         } else {
             while sm_done == 0 {
+                if (sm_icount & 1023) == 0 && std_sig_seen[2] == 1 { why = 3; break; }
                 if sm_icount > start && sm_breaks.len > 0 && Simu::is_break(sm_pc) { why = 1; break; }
                 sm_step();
                 if limit > 0 && sm_icount - start >= limit && sm_done == 0 { why = 2; break; }
             }
         }
+        Signal::restore(2);
         sm_tty_restore();
         if sm_is_board { sm_gfx_end(); }
         return why;

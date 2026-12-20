@@ -1722,12 +1722,16 @@ void x86_trace_line() {
 // run until the program ends or the limit is reached. 0: it ended, 2: the limit
 i64 x86_go() {
     i64 why = 0;
+    std_sig_seen[2] = 0;
+    Signal::watch(2);                                             // Ctrl-C stops the run (it does not end simucli)
     while x86_running == 1 {
+        if (x86_icount & 1023) == 0 && std_sig_seen[2] == 1 { x86_running = 0; why = 3; break; }
         if x86_trace == 1 { x86_trace_line(); }
         if win_on == 1 && x86_rip >= win_hook() && x86_rip < win_hook() + 4096 { win_call(); } else { x86_step(); }
         x86_icount += 1;
         if x86_ilimit > 0 && x86_icount >= x86_ilimit { x86_running = 0; why = 2; }
     }
+    Signal::restore(2);
     return why;
 }
 

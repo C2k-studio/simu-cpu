@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.6.13 (2026-12-20)
+* **Ctrl-C stops a run** (owner: "when it hangs, Ctrl-C to stop"): the terminal keeps the signal on while a program runs; `/run` and `simucli run` stop at the next check (every 1024 instructions) with `[stopped with Ctrl-C]` (exit code 130 on the command line) and simucli stays; a kernel that waits for a key ends with the code 130. Before, the key reached the machine as a letter and nothing stopped.
 * **The window of a Windows program is shown (owner: "use the popup of cmf" and "show pictures").** Inside the terminal of cmf (`CMF` is set, stdin is a terminal) the virtual window opens the screen window of the app (`7777;gfx;open`), draws the text of `TextOutW` with an 8 x 16 font and the pictures of `SetDIBitsToDevice` (24 or 32 bits, bottom-up or top-down) into it, and takes the keys of the person (letters, Enter, Backspace, Up / Down, Esc or Ctrl-C to end). Elsewhere nothing is shown, but `SIMUCLI_SCREENSHOT=FILE` writes the window as a PPM file when the program ends. `tests/popup_app.py` plays the app in a pseudo terminal (slow: about 2 minutes); `tests/win_image.jex` is checked by `test.sh`.
 * **Fixed: the machine looked hung on a terminal**: what a kernel had printed stayed in the buffer while it waited for a key; it is flushed first now.
 
