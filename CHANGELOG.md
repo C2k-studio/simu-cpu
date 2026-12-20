@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.6.9)
+## 0.6.9 (2026-12-20)
 * **Windows layer, measured (owner, 2026-12-20: "finish Windows and Linux first"):** the 353 programs of the compiler built with `-target win64` and run here: **311 give the right output** (310 before `BCryptGenRandom`), 41 do not. The 7 programs of `test/win_list.txt` all pass (5 before).
 * **Added functions:** `GetFileInformationByHandle`, `GetFileInformationByHandleEx` (the entries of a folder, FileIdBothDirectoryInfo), `SwitchToThread`, `VirtualProtect`, `GetCurrentProcessId`, `GetCurrentDirectoryW`, `SetCurrentDirectoryW`, `BCryptGenRandom` (bcrypt.dll), and the console questions answer "not a console".
 * **Fixed:** `GetLastError` after a failed open or folder call told an old number; it says now 183 (it is there), 145 (folder not empty), 3 (no path), 5 (refused), 80 (the file is there), 2 (not found).
