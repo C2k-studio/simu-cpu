@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (0.6.9)
+* **Windows layer, measured (owner, 2026-12-20: "finish Windows and Linux first"):** the 353 programs of the compiler built with `-target win64` and run here: **311 give the right output** (310 before `BCryptGenRandom`), 41 do not. The 7 programs of `test/win_list.txt` all pass (5 before).
+* **Added functions:** `GetFileInformationByHandle`, `GetFileInformationByHandleEx` (the entries of a folder, FileIdBothDirectoryInfo), `SwitchToThread`, `VirtualProtect`, `GetCurrentProcessId`, `GetCurrentDirectoryW`, `SetCurrentDirectoryW`, `BCryptGenRandom` (bcrypt.dll), and the console questions answer "not a console".
+* **Fixed:** `GetLastError` after a failed open or folder call told an old number; it says now 183 (it is there), 145 (folder not empty), 3 (no path), 5 (refused), 80 (the file is there), 2 (not found).
+* **Still missing, by the number of programs:** `CreateThread` 9, sockets (`WSAStartup` ...) 7, `CreatePipe` 5, `CreateProcessW` 2, the instruction `66 0F 38 02` 1, and about 14 programs whose output differs without a message (to be looked at).
+
 ## 0.6.8 (2026-12-20)
 * **Faster (owner, 2026-12-20: "upgrade speed and capability, always"):** a read or a write of 4 or 8 bytes of the memory of the machine is one load or store (the host is little endian like x86), and the fetch of an instruction byte reads the memory directly. `fib(27)` built for x86-64 (21,762,268 instructions): 1.69 s -> 1.47 s, about 13% (measured side by side on the phone; the output is the same). The profile that found it was made with our own `prof` (x86_step 41%, x86_fetch8 17%, x86_modrm 15%): the next step is a cache of decoded instructions.
 * **Added x86-64 instructions:** `roundsd` and `roundss` (SSE4.1, the four modes, ties to even, the zero keeps its sign), `pmulld`, `pmovsxbw`, `pmovzxbw` (66 0F 38), `popcnt` (F3 0F B8) and `rdtsc` (the clock of the host in nanoseconds). The programs that the compiler builds for x86-64 use them for floor, ceil, rounding and counting bits.

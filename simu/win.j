@@ -139,6 +139,8 @@ bool win_one(String fn) {
 }
 bool win_zero(String fn) {
     if win_same(fn, "GetConsoleMode") { return true; }
+    if win_same(fn, "GetConsoleScreenBufferInfo") { return true; }          // not a console
+    if win_same(fn, "GetNumberOfConsoleInputEvents") { return true; }
     if win_same(fn, "GetEnvironmentVariableW") { return true; }
     return false;
 }
@@ -169,6 +171,8 @@ String win_wpath(i64 a) {
 }
 
 // CreateFile2(name, access, share, disposition): the flags of open
+i64 win_lasterr;                                                 // GetLastError
+
 i64 win_open(i64 name, i64 access, i64 how) {
     i64 flags = 0;
     bool w = (access & 0x40000000) != 0 || (access & 4) != 0;
@@ -184,7 +188,13 @@ i64 win_open(i64 name, i64 access, i64 how) {
     String path = win_wpath(name);
     char^ cp = path.c();                     // .c(): (char^) of a String is the address of the String itself, not of its text
     i64 fd = Sys::open(cp, flags, 420);
-    if fd < 0 { return -1; }
+    if fd < 0 {                                                      // GetLastError says why (the number of Windows for the error of the host): 2 not found, 3 no path, 5 refused, 80 it is there
+        win_lasterr = 2;
+        if fd == -20 { win_lasterr = 3; }
+        if fd == -13 || fd == -21 { win_lasterr = 5; }
+        if fd == -17 { win_lasterr = 80; }
+        return -1;
+    }
     if fd >= 1024 { Sys::close(fd); return -1; }
     win_fd[fd] = true;
     return 0x100 + fd;
@@ -259,7 +269,6 @@ i64 win_narrow(i64 src, i64 len, i64 dst, i64 room) {
 }
 
 // times and folders. A time of Windows (FILETIME) counts 100 ns from the year 1601.
-i64 win_lasterr;
 
 i64 win_filetime() { return Time::now_ms() * 10000 + 116444736000000000; }
 
@@ -292,9 +301,52 @@ bool win_tf(String fn, i64 a1, i64 a2, i64 a3) {
     if win_same(fn, "QueryPerformanceFrequency") { win_tfr = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, 10000000); win_tfr = 1; } return true; }
     if win_same(fn, "Sleep") { Time::sleep_ms(a1 & 0xffffffff); return true; }
     if win_same(fn, "GetFileAttributesExW") { win_tfr = win_attr(a1, a3); return true; }
-    if win_same(fn, "CreateDirectoryW") { win_tfr = win_done(Dir::make(win_wpath(a1)).is_ok()); return true; }
-    if win_same(fn, "RemoveDirectoryW") { win_tfr = win_done(Dir::remove(win_wpath(a1)).is_ok()); return true; }
+    if win_same(fn, "CreateDirectoryW") {                           // the error says why: 183 it is there already, 3 the path is not there
+        String dp = win_wpath(a1);
+        if Dir::exists(dp + "") { win_lasterr = 183; win_tfr = 0; return true; }
+        if Dir::make(dp).is_ok() { win_tfr = 1; } else { win_lasterr = 3; win_tfr = 0; }
+        return true;
+    }
+    if win_same(fn, "RemoveDirectoryW") {                           // 145 the folder is not empty, 3 it is not there
+        String rp = win_wpath(a1);
+        if Dir::remove(rp).is_ok() { win_tfr = 1; return true; }
+        win_tfr = 0;
+        if Dir::exists(rp + "") { win_lasterr = 145; } else { win_lasterr = 3; }
+        return true;
+    }
     if win_same(fn, "MoveFileExW") { win_tfr = win_done(Fs::rename(win_wpath(a1), win_wpath(a2)).is_ok()); return true; }
+    return false;
+}
+
+// a String as UTF-16 (the bytes below 128 as they are) at dst, with the closing zero; the number of units without it
+i64 win_put_wide(i64 dst, String s) {
+    for i = 0 < s.len; i++ { x86_wr(dst + i * 2, 2, s[i] & 255); }
+    x86_wr(dst + s.len * 2, 2, 0);
+    return s.len;
+}
+
+// the call for the folder of the program, the process number and the protection of memory (upgrade 2026-12-20): true when fn is one of them, the result in win_tfr
+bool win_misc(String fn, i64 a1, i64 a2) {
+    win_tfr = 0;
+    if win_same(fn, "VirtualProtect") { win_tfr = 1; return true; }
+    if win_same(fn, "GetCurrentProcessId") { win_tfr = Sys::getpid(); return true; }
+    if win_same(fn, "SetCurrentDirectoryW") {
+        String p = win_wpath(a1);
+        i64 rc = Sys::call(SYS_CHDIR, (i64)p.c(), 0, 0, 0, 0, 0);
+        if rc < 0 { win_lasterr = 3; win_tfr = 0; } else { win_tfr = 1; }
+        return true;
+    }
+    if win_same(fn, "GetCurrentDirectoryW") {                       // (size in units, buffer): the length without the zero; when the buffer is too small, the length with it
+        char cb[1024];
+        i64 n = Sys::call(SYS_GETCWD, (i64)@cb, 1000, 0, 0, 0, 0);
+        if n <= 0 { win_lasterr = 3; win_tfr = 0; return true; }
+        String d = "";
+        for i = 0 < n - 1; i++ { d.push(cb[i]); }
+        i64 cap = a1 & 0xffffffff;
+        if cap < d.len + 1 { win_tfr = d.len + 1; return true; }
+        if a2 >= 0 && a2 + (d.len + 1) * 2 <= x86_gsize { win_tfr = win_put_wide(a2, d); }
+        return true;
+    }
     return false;
 }
 
@@ -318,6 +370,16 @@ void win_call() {
     if ws_close { ws_close = win_same(fn, "closesocket"); }
     if ws_close {
         x86_r[0] = 0xFFFF_FFFF;                                    // SOCKET_ERROR: it is not, CloseHandle comes next
+        x86_rip = x86_rd(sp, 8);
+        x86_r[4] = sp + 8;
+        return;
+    }
+    bool is_bcr = win_same(dll, "bcrypt.dll");
+    if is_bcr { is_bcr = win_same(fn, "BCryptGenRandom"); }
+    if is_bcr {      // (algorithm, buffer, size, flags): random bytes of the host (upgrade 2026-12-20); 0 = STATUS_SUCCESS
+        i64 want = a3 & 0xffffffff;
+        if a2 >= 0 && a2 + want <= x86_gsize && want > 0 { Sys::random((void^)(x86_gm + a2), want); }
+        x86_r[0] = 0;
         x86_rip = x86_rd(sp, 8);
         x86_r[4] = sp + 8;
         return;
@@ -376,6 +438,7 @@ void win_call() {
     else if win_same(fn, "MultiByteToWideChar") { ret = win_widen(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
     else if win_same(fn, "WideCharToMultiByte") { ret = win_narrow(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
     else if win_tf(fn, a1, a2, a3) { ret = win_tfr; }          // time and folders
+    else if win_misc(fn, a1, a2) { ret = win_tfr; }
     else if win_same(fn, "CreateFile2") { ret = win_open(a1, a2, a4); }
     else if win_same(fn, "SetFilePointerEx") {                      // (handle, offset, &position, whence)
         i64 fd = a1 - 0x100;
@@ -384,6 +447,64 @@ void win_call() {
             i64 p = Sys::lseek(fd, a2, a4 & 0xffffffff);
             if p >= 0 { ret = 1; if a3 != 0 { x86_wr(a3, 8, p); } }
         }
+    }
+    else if win_same(fn, "GetFileInformationByHandleEx") {          // (handle, class, buffer, size): the entries of a folder, class 10 and 11 = FileIdBothDirectoryInfo (upgrade 2026-12-20)
+        i64 fd = a1 - 0x100;
+        i64 cls = a2 & 0xffffffff;
+        i64 outp = a3; i64 outn = a4 & 0xffffffff;
+        ret = 0;
+        if fd > 2 && win_may(fd) && (cls == 10 || cls == 11) && outp >= 0 && outp + outn <= x86_gsize && outn >= 112 {
+            i64 hn = outn / 6;
+            if hn > 4096 { hn = 4096; }
+            char^ hb = (char^)Mem::alloc(hn + 8);
+            i64 got = Sys::getdents(fd, (void^)hb, hn);
+            if got <= 0 { win_lasterr = 18; }                    // no more files
+            else {
+                i64 at = 0; i64 o = 0; i64 last = 0 - 1;
+                while at < got {
+                    i64 reclen = (hb[at + 16] & 255) | ((hb[at + 17] & 255) << 8);
+                    i64 dtype = hb[at + 18] & 255;
+                    i64 nl = 0;
+                    while hb[at + 19 + nl] != 0 { nl += 1; }
+                    i64 rec = (104 + nl * 2 + 7) / 8 * 8;
+                    if o + rec > outn { break; }
+                    for i = 0 < rec; i++ { x86_gm[outp + o + i] = 0; }
+                    i64 ft = win_filetime();
+                    x86_wr(outp + o + 8, 8, ft); x86_wr(outp + o + 16, 8, ft); x86_wr(outp + o + 24, 8, ft); x86_wr(outp + o + 32, 8, ft);
+                    i64 attr = 128;
+                    if dtype == 4 { attr = 16; }
+                    x86_wr(outp + o + 56, 4, attr);
+                    x86_wr(outp + o + 60, 4, nl * 2);
+                    for i = 0 < nl; i++ { x86_gm[outp + o + 104 + i * 2] = hb[at + 19 + i]; }
+                    for i = 0 < 8; i++ { x86_gm[outp + o + 96 + i] = hb[at + i]; }
+                    if last >= 0 { x86_wr(outp + last, 4, o - last); }
+                    last = o;
+                    o += rec;
+                    at += reclen;
+                }
+                if o > 0 { ret = 1; } else { win_lasterr = 24; }
+            }
+            Mem::free((void^)hb);
+        } else { win_lasterr = 87; }
+    }
+    else if win_same(fn, "SwitchToThread") { ret = 0; }             // no other thread is ready on this machine
+    else if win_same(fn, "GetFileInformationByHandle") {            // (handle, &info of 52 bytes): attributes, three times, volume, size (high, low), links, index (upgrade 2026-12-20)
+        i64 fd = a1 - 0x100;
+        ret = 0;
+        if fd > 2 && win_may(fd) && a2 >= 0 && a2 + 52 <= x86_gsize {
+            i64 here = Sys::lseek(fd, 0, 1);
+            i64 size = Sys::lseek(fd, 0, 2);
+            Sys::lseek(fd, here, 0);
+            if size < 0 { size = 0; }
+            for i = 0 < 52; i++ { x86_gm[a2 + i] = 0; }
+            x86_wr(a2, 4, 128);
+            i64 ft = win_filetime();
+            x86_wr(a2 + 4, 8, ft); x86_wr(a2 + 12, 8, ft); x86_wr(a2 + 20, 8, ft);
+            x86_wr(a2 + 28, 4, 1);
+            x86_wr(a2 + 32, 4, size >> 32); x86_wr(a2 + 36, 4, size);
+            x86_wr(a2 + 40, 4, 1);
+            ret = 1;
+        } else { win_lasterr = 6; }
     }
     else if win_same(fn, "DeleteFileW") { ret = 0; if Fs::remove(win_wpath(a1)).is_ok() { ret = 1; } }
     else {
