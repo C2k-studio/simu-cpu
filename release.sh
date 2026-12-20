@@ -1,11 +1,25 @@
 #!/bin/sh
-# release.sh [COMPILER]: test, build dist/simucli and write SHA256SUMS
+# release.sh [COMPILER]: test, then build THE THREE VERSIONS from any machine (the compiler writes the other machines' programs) and write SHA256SUMS:
+#   dist/simucli                      Linux ARM64 (a phone, Termux, cmf)
+#   dist/simucli-linux-x86_64         Linux x86-64 (a PC, WSL)
+#   dist/simucli-windows-x86_64.exe   Windows x86-64 (no WSL needed)
+# Each one is tried: ARM64 here (the machine of the tests); x86-64 under qemu-x86_64 when it is there; the Windows one by simucli itself (the Windows layer).
 set -eu
 cd "$(dirname "$0")"
 export JCMP=${1:-${JCMP:-jexcmp}}
 sh ./test.sh
 rm -rf dist; mkdir dist
-# the file name says the machine of the build: simucli (ARM64) or simucli-linux-x86_64 (a release is made once on each machine; the lines are added to one SHA256SUMS)
-case "$(uname -m)" in x86_64|amd64) NAME=simucli-linux-x86_64 ;; *) NAME=simucli ;; esac
-cp _out/simucli "dist/$NAME"
-( cd dist && sha256sum "$NAME" > SHA256SUMS && ls -l )
+"$JCMP" -target arm64 -I simu simucli.jex -o dist/simucli
+"$JCMP" -target x64 -I simu simucli.jex -o dist/simucli-linux-x86_64
+"$JCMP" -target win64 -I simu simucli.jex -o dist/simucli-windows-x86_64.exe
+V=$(cat VERSION)
+case "$(uname -m)" in
+    aarch64|arm64)
+        [ "$(dist/simucli --version)" = "simucli $V" ] || { echo "release: the ARM64 version says another number"; exit 1; }
+        [ "$(dist/simucli run dist/simucli-windows-x86_64.exe --version 2>&1)" = "simucli $V" ] || { echo "release: the Windows version does not run on simucli"; exit 1; }
+        ;;
+esac
+if command -v qemu-x86_64 >/dev/null 2>&1; then
+    [ "$(qemu-x86_64 dist/simucli-linux-x86_64 --version)" = "simucli $V" ] || { echo "release: the x86-64 version does not run (qemu)"; exit 1; }
+else echo "release: the x86-64 version was not run (no qemu-x86_64)"; fi
+( cd dist && sha256sum simucli simucli-linux-x86_64 simucli-windows-x86_64.exe > SHA256SUMS && ls -l )

@@ -26,6 +26,7 @@ case "$(uname -s)-$(uname -m)" in
     Linux-aarch64|Linux-arm64) ASSET="simucli" ;;
     Linux-x86_64|Linux-amd64) ASSET="simucli-linux-x86_64" ;;
     Linux-armv7l|Linux-armv8l|Linux-armv7*) ASSET="simucli-linux-arm32" ;;
+    MINGW*|MSYS*|CYGWIN*|Windows*) echo "install: on Windows download simucli-windows-x86_64.exe from https://github.com/C2k-studio/simu-cpu/releases (and check it against SHA256SUMS)"; exit 1 ;;
     *) echo "install: simucli runs on Linux ARM64, ARM32 and x86-64 (this machine is $(uname -s) $(uname -m)); build it from the source (README)"; exit 1 ;;
 esac
 fetch() {   # fetch URL FILE

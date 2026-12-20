@@ -98,6 +98,8 @@ In cmf: `cnf install simucli`. Anywhere on Linux ARM64 (a phone with Termux too)
 curl -fsSL https://raw.githubusercontent.com/C2k-studio/simu-cpu/main/install.sh | sh
 ```
 `wget -qO-` or `cgate -fsSL` work in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.2.2`.
+**Three versions** (from 0.6.10, all built and tried by `release.sh`): `simucli` (Linux ARM64), `simucli-linux-x86_64` (Linux x86-64) and `simucli-windows-x86_64.exe` (Windows x86-64, no WSL needed). The Windows one was tried here by running it on simucli itself (the Windows layer), not on a real Windows: tell us if something fails there.
+
 The program is also on the [releases page](https://github.com/C2k-studio/simu-cpu/releases) with its SHA-256.
 To build a `.jex` source you need the compiler [Jexcmp](https://github.com/C2k-studio/Jexcmp) (`jexcmp`).
 
