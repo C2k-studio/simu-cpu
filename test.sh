@@ -134,5 +134,8 @@ fi
 # the cache of builds, /recent, /save and the saved name
 SIMUCLI_HOME="$T/h" "$S" set compiler "$JCMP" >/dev/null 2>&1
 printf '/load %s\n/save t1\n/load %s\nt1\ndistro t1\nload t1\ndistro list\n/exit\n' "$(dirname "$0")/examples/hello.jex" "$(dirname "$0")/examples/hello.jex" | SIMUCLI_HOME="$T/h" "$S" > "$T/o" 2>&1; grep -q "is in the cache" "$T/o" && grep -q "saved as t1" "$T/o" && [ "$(grep -c "is in the cache" "$T/o")" -ge 3 ] && grep -q "saved names" "$T/o" || bad "the cache / save"
+# the window app runs on simucli itself (threads, pipes, a virtual window; the keys come from SIMUCLI_KEYS)
+GUI="$(dirname "$0")/gui" sh "$(dirname "$0")/gui/build-one.sh" "$JCMP" >/dev/null 2>&1 && mv simucli_one.exe "$T/wg.exe" && rm -f _one.jex
+SIMUCLI_KEYS='version\n/exit\n' timeout 600 "$S" run "$T/wg.exe" > "$T/o" 2>&1; grep -q "simucli $(cat "$(dirname "$0")/VERSION")" "$T/o" || bad "the window app on simucli"
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
 echo "simucli tests: ok"

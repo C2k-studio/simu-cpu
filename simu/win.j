@@ -102,6 +102,8 @@ i64 win_load(String path, String f) {
     // the import table: every function gets a hook; the slot of the import address table (IAT) holds its address
     win_names = arr(16);
     win_names.push("<return of the entry>");                      // hook 0: the entry function returned
+    win_names.push("<return of a thread>");                       // hook 1: a thread function returned
+    wt_init();
     i64 imp_rva = win_u32(f, opt + 112 + 8);
     if imp_rva != 0 {
         i64 d = win_rva_to_off(f, imp_rva);
@@ -179,7 +181,9 @@ String win_wpath(i64 a) {
 }
 
 // CreateFile2(name, access, share, disposition): the flags of open
-i64 win_lasterr;                                                 // GetLastError
+i64 win_lasterr;
+i64 win_tfr;
+#import "win_th"                                                 // GetLastError
 
 i64 win_open(i64 name, i64 access, i64 how) {
     i64 flags = 0;
@@ -300,7 +304,6 @@ i64 win_attr(i64 name, i64 data) {
 
 i64 win_done(bool ok) { if ok { return 1; } win_lasterr = 2; return 0; }
 
-// the calls for time and folders, apart from win_call: true when fn is one of them, the result in win_tfr
 i64 win_tfr;
 bool win_tf(String fn, i64 a1, i64 a2, i64 a3) {
     win_tfr = 0;
@@ -380,9 +383,22 @@ void win_call() {
         x86_exit_code = x86_r[0] & 255;
         return;
     }
+    if k == 1 { wt_end(); return; }
     i64 bang = name.find("!");
     String fn = name.slice(bang + 1, name.len);
     String dll = name.slice(0, bang);
+    bool is_gui = win_same(dll, "user32.dll");
+    if !is_gui { is_gui = win_same(dll, "gdi32.dll"); }
+    if is_gui {
+        if win_gui(fn, a1, a2, a3, a4, sp) {
+            x86_r[0] = win_tfr;
+            x86_rip = x86_rd(sp, 8);
+            x86_r[4] = sp + 8;
+            wt_idle = 0;
+            if win_same(fn, "PeekMessageW") { wt_yield(); }
+            return;
+        }
+    }
     bool ws_close = win_same(dll, "ws2_32.dll");                  // jexcmp's close() asks first whether it is a socket
     if ws_close { ws_close = win_same(fn, "closesocket"); }
     if ws_close {
@@ -420,6 +436,10 @@ void win_call() {
         else if n == 0xfffffff5 { ret = 0x101; }
         else if n == 0xfffffff4 { ret = 0x102; }
         else { ret = -1; }
+    } else if (f_write || f_read) && wp_is(a1) {                    // a pipe (the window app): waits when it is empty or full
+        i64 pr = wp_io(f_write, a1, a2, a3 & 0xffffffff, a4);
+        if pr == 2 { wt_block(); return; }
+        ret = pr;
     } else if f_write || f_read {   // (handle, buffer, count, &done, overlapped)
         i64 fd = a1 - 0x100;
         i64 want = a3 & 0xffffffff;
@@ -444,6 +464,16 @@ void win_call() {
         if fd > 2 && win_may(fd) { Sys::close(fd); win_fd[fd] = false; }
         ret = 1;
     }
+    else if win_same(fn, "CreatePipe") { ret = wp_make(a1, a2); }
+    else if win_same(fn, "CreateThread") { ret = wt_create(a3, a4, x86_rd(sp + 48, 8)); }
+    else if win_same(fn, "WaitForSingleObject") {
+        i64 th = a1 - 0x300;
+        if th >= 0 && th < wt_n && wt_state[th] != 2 { wt_block(); return; }
+        ret = 0;
+    }
+    else if win_same(fn, "Sleep") && wt_n > 1 { ret = 0; }          // another thread may run: no real waiting
+    else if win_same(fn, "SetHandleInformation") { ret = 1; }
+    else if win_same(fn, "GetExitCodeProcess") { ret = 0; }
     else if win_one(fn) { ret = 1; }                              // the start of a program of jexcmp: nothing to set up here
     else if win_zero(fn) { ret = 0; }
     else if win_same(fn, "GetEnvironmentStringsW") {                // no variables: two zeros
@@ -531,4 +561,8 @@ void win_call() {
     x86_r[0] = ret;
     x86_rip = x86_rd(sp, 8);                                      // return to the caller
     x86_r[4] = sp + 8;
+    wt_idle = 0;
+    bool y1 = win_same(fn, "Sleep");
+    if !y1 { y1 = win_same(fn, "SwitchToThread"); }
+    if y1 { wt_yield(); }
 }
