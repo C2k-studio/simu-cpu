@@ -45,6 +45,7 @@ simucli> /run
 | `/dir [FOLDER]`, `/cd FOLDER`, `/pwd` | look for files (folders end with `/`, `*` marks a `.jex`); `~/` `:/` `f:/` are home, `0:/` the phone storage |
 | `/boot FILE` | load it on the empty machine (a raw kernel linked at a low address; a source with `#target` or `#!library` is recognised by itself) |
 | `/load FILE [ARGS]` | a `.jex` source (built with `jexcmp`) or a static ARM64 program |
+| `/recent`, `/fload [N\|NAME]`, `/save NAME`, `/cache [clear]` | the last loads, load one again, give the loaded program a name (type the name to load it), the cache of builds (`/set cache off` stops it) |
 | `/run` | run to the end, to a break point or to the limit |
 | `/step [N]` | one instruction (or N): address, instruction word, its kind, the registers that changed |
 | `/regs` | x0..x30, sp, pc, the flags (and the exception level on the empty machine) |

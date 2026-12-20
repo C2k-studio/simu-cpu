@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **Added (owner, 2026-12-20): the cache of builds and `/fload`.** A `.jex` that was built once is kept in `~/.config/simucli/cache/` (key = hash of the source, the `.j` files beside it and the compiler version): the next `/load` of the same source starts at once. `/recent` lists the last 20 loads, `/fload [N|NAME]` loads one again, `/save NAME` names the loaded program and typing `NAME` alone at the prompt loads it, `/cache` counts and `/cache clear` empties, `/set cache off` builds every time.
+
 ## 0.6.10 (2026-12-20)
 * **Three versions of the program** (owner, 2026-12-20: "simu in all three versions"): `simucli` (Linux ARM64), `simucli-linux-x86_64` and `simucli-windows-x86_64.exe`. `release.sh` builds the three from any machine (the compiler writes the programs of the other machines), runs the ARM64 one, the x86-64 one under qemu-x86_64 (`--version` and a program: fib(27) = 196418) and the Windows one on simucli itself (the Windows layer: it ran `--version` and a program). Not tried on a real Windows.
 * **The guest has 2 GiB of address space** (it was 1 GiB: a program image had to be below 512 MB): the compiler built for Windows (an image of 542 MB) loads and says its version.

@@ -82,6 +82,7 @@ void cfg_defaults() {
     cfg_one("cpu", "auto", "auto | arm64 | x86-64 (auto: the file tells)");
     cfg_one("ram", "64", "MB of the empty machine, 1..1024");
     cfg_one("limit", "0", "stop after N instructions, 0 none");
+    cfg_one("cache", "on", "on | off: keep the programs built from a .jex (the next /load of the same source is at once)");
     cfg_one("regs", "changed", "/step shows: changed | all");
     cfg_one("base", "hex", "numbers: hex | dec");
     cfg_one("color", "on", "on | off");
@@ -731,6 +732,145 @@ String cc_build(String path) {
 }
 
 // load a source or a program: build it when it is a source
+// ---------------------------------------------------------------- the cache of builds, the recent loads, the saved names (owner, 2026-12-20)
+// A .jex that was built once is kept in ~/.config/simucli/cache/KEY (KEY = a hash of the source, of the .j files beside it and of the compiler): the next
+// /load of the same source starts at once. /recent lists the last loads, /fload loads one again, /save NAME gives the loaded program a name, and the name
+// typed alone at the prompt (or `simucli NAME`) loads it. /cache lists, /cache clear empties, /set cache off builds every time.
+String cache_folder() { return cfg_dir() + "/cache"; }
+String recent_file() { return cfg_dir() + "/recent"; }
+String saved_file() { return cfg_dir() + "/saved"; }
+
+// the key of a build: "" when it cannot be made
+String build_key(String path, String compiler) {
+    String mat = "";
+    String[] va = arr(2);
+    va.push("--version");
+    Result<String, Error> vr = Proc::output(compiler + "", va);
+    if vr.is_ok() { mat = mat + vr.take() + "\n"; }
+    Result<String, Error> sr = Fs::read_text(path + "");
+    if sr.is_err() { return ""; }
+    mat = mat + sr.take() + "\n";
+    i64 cut = 0 - 1;
+    for i = 0 < path.len; i++ { if path[i] == '/' { cut = i; } }
+    String dir = ".";
+    if cut >= 0 { dir = path.slice(0, cut) + ""; }
+    switch Dir::list(dir + "") {
+        Result::Ok(names): {
+            for i in 0..names.len {
+                String nm = names[i] + "";
+                if nm.ends_with(".j") {
+                    Result<String, Error> tr = Fs::read_text(dir + "/" + nm);
+                    if tr.is_ok() { mat = mat + nm + "\n" + tr.take() + "\n"; }
+                }
+            }
+        }
+        Result::Err(e): { }
+    }
+    String tmp = temp_folder() + "/simucli_key_" + stg(Sys::getpid());
+    Fs::write_text(tmp + "", mat + "");
+    Result<String, Error> hr = Sha256::file(tmp + "");
+    Fs::remove(tmp + "");
+    if hr.is_err() { return ""; }
+    String h = hr.take();
+    return h.slice(0, 40) + "";
+}
+
+// the lines of a text file as a list ("" lines left out)
+String[] file_lines(String path) {
+    String[] r = arr(8);
+    Result<String, Error> t = Fs::read_text(path + "");
+    if t.is_err() { return r; }
+    String[] ls = t.take().split("\n");
+    for i in 0..ls.len { if ls[i].len > 0 { r.push(ls[i] + ""); } }
+    return r;
+}
+
+String abs_path(String p) {
+    if p.starts_with("/") || p.contains(":") { return p + ""; }
+    String cur = current_folder() + "";
+    if p.starts_with("./") { return cur + "/" + p.slice(2, p.len); }
+    return cur + "/" + p;
+}
+
+void recent_add(String path0, String[] args) {
+    String path = abs_path(path0 + "");
+    String line = path + "\t";
+    for i in 1..args.len { if i > 1 { line = line + " "; } line = line + args[i]; }
+    String[] old = file_lines(recent_file());
+    String out = line + "\n";
+    i64 kept = 1;
+    for i in 0..old.len {
+        if old[i].starts_with(path + "\t") { continue; }
+        if kept >= 20 { break; }
+        out = out + old[i] + "\n";
+        kept += 1;
+    }
+    Sys::mkdir(cfg_dir().c(), 493);
+    Fs::write_text(recent_file(), out);
+}
+
+void show_recent() {
+    String[] ls = file_lines(recent_file());
+    if ls.len == 0 { jout << "nothing was loaded yet (/load FILE, then /recent lists it)\n"; return; }
+    for i in 0..ls.len {
+        String[] f = ls[i].split("\t");
+        String a = "";
+        if f.len > 1 { a = f[1] + ""; }
+        jout << "  " << (i + 1) << "  " << f[0] << "  " << a << "\n";
+    }
+    jout << "/fload N loads one again (/fload alone: the first)\n";
+}
+
+// the entry "PATH\tARGS" picked by name (saved) or by number (recent); "" when there is none
+String pick_entry(String what) {
+    String[] sv = file_lines(saved_file());
+    for i in 0..sv.len {
+        String[] f = sv[i].split("\t");
+        if f.len >= 2 && f[0] == what {
+            String a = "";
+            if f.len > 2 { a = f[2] + ""; }
+            return f[1] + "\t" + a;
+        }
+    }
+    String[] ls = file_lines(recent_file());
+    i64 n = 1;
+    if what.len > 0 { n = what.to_int(); }
+    if n >= 1 && n <= ls.len { return ls[n - 1] + ""; }
+    return "";
+}
+
+bool saved_has(String name) {
+    String[] sv = file_lines(saved_file());
+    for i in 0..sv.len { String[] f = sv[i].split("\t"); if f.len >= 2 && f[0] == name { return true; } }
+    return false;
+}
+
+void save_name(String name) {
+    if !m_loaded { jerr << "simucli: nothing is loaded (/load FILE first)\n"; return; }
+    String line = name + "\t" + abs_path(m_source + "");
+    String a = "";
+    for i in 1..m_args.len { if i > 1 { a = a + " "; } a = a + m_args[i]; }
+    line = line + "\t" + a;
+    String[] sv = file_lines(saved_file());
+    String out = line + "\n";
+    for i in 0..sv.len { if !sv[i].starts_with(name + "\t") { out = out + sv[i] + "\n"; } }
+    Sys::mkdir(cfg_dir().c(), 493);
+    Fs::write_text(saved_file(), out);
+    jout << "saved as " << name << ": type  " << name << "  or  /fload " << name << "\n";
+}
+
+void show_cache(bool clear) {
+    switch Dir::list(cache_folder()) {
+        Result::Ok(names): {
+            i64 n = 0;
+            for i in 0..names.len { if names[i].len == 40 { n += 1; if clear { Fs::remove(cache_folder() + "/" + names[i]); } } }
+            if clear { jout << "the cache is empty (" << n << " built programs removed)\n"; }
+            else { jout << n << " built programs in " << cache_folder() << "   (/cache clear removes them, /set cache off stops keeping them)\n"; }
+        }
+        Result::Err(e): { jout << "0 built programs (the cache is empty)\n"; }
+    }
+}
+
 bool open_program(String name) {
     String path = real_path(name + "");
     bool there = Fs::exists(path + "");
@@ -761,6 +901,20 @@ bool open_program(String name) {
             jerr << "simucli: the compiler " << compiler << " is not there; jexcmp is used (/set compiler jexcmp keeps it)\n";
             compiler = "jexcmp";
         }
+        String ckey = "";
+        bool from_cache = false;
+        if cfg("cache") != "off" {
+            ckey = build_key(path + "", compiler + "");
+            String cpath = cache_folder() + "/" + ckey;
+            bool chit = Fs::exists(cpath + "");
+            if ckey.len > 0 && chit {
+                m_elf = cpath + "";
+                m_built = false;                                    // it is not a temporary file: it is kept
+                from_cache = true;
+                jout << "(" << path << " is in the cache: not built again)\n";
+            }
+        }
+        if from_cache { return open_loaded(); }
         Result<i64, Error> pr = Proc::run(compiler + "", a);
         if pr.is_err() { jerr << "simucli: the compiler was not found (ex install jexcmp, or /set compiler PATH)\n"; return false; }
         i64 rc = pr.take();
@@ -770,7 +924,22 @@ bool open_program(String name) {
         if !made { jerr << "simucli: " << path << " was not built, nothing is loaded\n"; return false; }
         m_elf = out;
         m_built = true;
+        if ckey.len > 0 {                                          // keep it for the next time
+            Result<String, Error> br = Fs::read_bytes(out + "");
+            if br.is_ok() {
+                Sys::mkdir(cfg_dir().c(), 493);
+                Sys::mkdir(cache_folder().c(), 493);
+                Fs::write_text(cache_folder() + "/" + ckey, br.take());
+                Sys::chmod((cache_folder() + "/" + ckey).c(), 493);
+            }
+        }
     }
+    return open_loaded();
+}
+
+// the program in m_elf is ready (built or from the cache): load it into the engine
+bool open_loaded() {
+    String path = m_source + "";
     if m_args.len == 0 { m_args.push(path + ""); }
     px_on = false;
     if px_is(m_elf + "") { m_loaded = px_open(m_elf + "", m_args); return m_loaded; }
@@ -1415,7 +1584,24 @@ bool command(String line) {
         m_boot = c == "boot" || virt;
         m_args = arr(4);
         for i in 1..w.len { m_args.push(w[i] + ""); }
-        if open_program(w[1] + "") { say_loaded(); }
+        if open_program(w[1] + "") { say_loaded(); recent_add(m_source + "", m_args); }
+    }
+    else if c == "fload" || c == "recent" || c == "save" || c == "cache" {
+        if c == "recent" { show_recent(); }
+        else if c == "save" { if w.len < 2 { jout << "/save NAME  (gives the loaded program a name; typing NAME loads it)\n"; } else { save_name(w[1] + ""); } }
+        else if c == "cache" { show_cache(w.len > 1 && w[1] == "clear"); }
+        else {
+            String what = "";
+            if w.len > 1 { what = w[1] + ""; }
+            String ent = pick_entry(what + "");
+            if ent.len == 0 { jerr << "simucli: nothing to load again (/recent lists the loads, /save NAME names one)\n"; return true; }
+            String[] f = ent.split("\t");
+            m_boot = cfg("target") == "virt";
+            m_args = arr(4);
+            m_args.push(f[0] + "");
+            if f.len > 1 { String[] ar = f[1].split(" "); for i in 0..ar.len { if ar[i].len > 0 { m_args.push(ar[i] + ""); } } }
+            if open_program(f[0] + "") { say_loaded(); recent_add(m_source + "", m_args); }
+        }
     }
     else if c == "dir" || c == "ls" { String where = "."; if w.len > 1 { where = w[1] + ""; } show_dir(where + ""); }
     else if c == "cd" { String where = "~"; if w.len > 1 { where = w[1] + ""; } change_folder(where + ""); }
@@ -1508,6 +1694,15 @@ bool command(String line) {
         flush_out();
         Result<i64, Error> r = Proc::run(self + "", a);
         if r.is_err() { jerr << "simucli: cannot start " << self << "\n"; }
+    }
+    else if saved_has(c + "") {
+        String ent = pick_entry(c + "");
+        String[] f = ent.split("\t");
+        m_boot = cfg("target") == "virt";
+        m_args = arr(4);
+        m_args.push(f[0] + "");
+        if f.len > 1 { String[] ar = f[1].split(" "); for i in 0..ar.len { if ar[i].len > 0 { m_args.push(ar[i] + ""); } } }
+        if open_program(f[0] + "") { say_loaded(); recent_add(m_source + "", m_args); }
     }
     else {
         wrong_word("", "/" + c, "command", "/load /boot /run /step /regs /mem /map /break /stats /reset /info /demo /target /ram /ext /config /set /video /defaults /dir /cd /pwd /help /exit /login /distro /trace /cpus /version", "/help (type / for the list)");

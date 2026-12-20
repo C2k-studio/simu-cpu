@@ -131,5 +131,8 @@ if [ "$(uname -m)" = x86_64 ]; then
     mkdir -p "$T/r/etc" "$T/r/bin"; echo inside-the-root > "$T/r/etc/os-release"
     "$JCMP" -target x64 "$(dirname "$0")/tests/root.jex" -o "$T/r/bin/t" && "$S" run --root "$T/r" /bin/t > "$T/o" 2>/dev/null; grep -qx "inside-the-root" "$T/o" && grep -qx "list=os-release" "$T/o" && grep -qx "up=false etc=true" "$T/o" || { echo "simucli test: --root"; exit 1; }
 fi
+# the cache of builds, /recent, /save and the saved name
+SIMUCLI_HOME="$T/h" "$S" set compiler "$JCMP" >/dev/null 2>&1
+printf '/load %s\n/save t1\n/load %s\nt1\n/exit\n' "$(dirname "$0")/examples/hello.jex" "$(dirname "$0")/examples/hello.jex" | SIMUCLI_HOME="$T/h" "$S" > "$T/o" 2>&1; grep -q "is in the cache" "$T/o" && grep -q "saved as t1" "$T/o" || bad "the cache / save"
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
 echo "simucli tests: ok"
