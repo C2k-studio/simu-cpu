@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.8 (2026-12-20)
+* **Faster (owner, 2026-12-20: "upgrade speed and capability, always"):** a read or a write of 4 or 8 bytes of the memory of the machine is one load or store (the host is little endian like x86), and the fetch of an instruction byte reads the memory directly. `fib(27)` built for x86-64 (21,762,268 instructions): 1.69 s -> 1.47 s, about 13% (measured side by side on the phone; the output is the same). The profile that found it was made with our own `prof` (x86_step 41%, x86_fetch8 17%, x86_modrm 15%): the next step is a cache of decoded instructions.
+* **Added x86-64 instructions:** `roundsd` and `roundss` (SSE4.1, the four modes, ties to even, the zero keeps its sign), `pmulld`, `pmovsxbw`, `pmovzxbw` (66 0F 38), `popcnt` (F3 0F B8) and `rdtsc` (the clock of the host in nanoseconds). The programs that the compiler builds for x86-64 use them for floor, ceil, rounding and counting bits.
+* **Added system calls of the Linux layer:** `mkdir` (83), `mkdirat` (258), `rmdir` (84), `unlink` (87), `unlinkat` (263), `rename` (82), `renameat` (264) and `sched_yield` (24).
+* **Result (measured, tools/x64_simucli.sh of Jcmp, 353 x86-64 programs):** the programs whose output is the same as on ARM64: **290 -> 321**; no program that was right before is wrong now (the 32 that differ are a subset of the 63 that differed). Still missing: threads (`clone`), sockets, `kill`, more of `0F 38` and `0F 3A`.
+
 ## 0.6.7 (2026-12-15)
 * **Added: `/menu`** at the prompt: a palette of the commands (type to find: the letters in order, the best first; Enter). A command that needs nothing more runs at once, the others say how to type them. Uses the library `menu` (CLI-STANDARD section 12). The build needs it: `jex lib install menu`.
 

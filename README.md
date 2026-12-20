@@ -11,7 +11,7 @@ the start of writing your own OS. Written in [Jex](https://github.com/C2k-studio
 | CPU | now | next |
 |---|---|---|
 | ARM64 | Linux programs (static) and the bare `virt` board: integer, scalar floating point, exceptions, timer, MMU, serial port, disk, screen | more of the vector instructions, a faster engine |
-| x86-64 | Windows programs (a PE file; `kernel32` only, see below) and Linux programs (static): integer, SSE and SSE2 (floating point and vectors), the usual system calls: `simucli run`, `stats`, `trace`, `info` (the core came from the tool jx86) | a bare machine for an operating system, AVX, threads |
+| x86-64 | Windows programs (a PE file; `kernel32` only, see below) and Linux programs (static): integer, SSE and SSE2 (floating point and vectors), a part of SSE4.1 (`roundsd`, `roundss`, `pmulld`, `pmovsxbw`, `pmovzxbw`), `popcnt`, `rdtsc`, the usual system calls (files, folders, `rename`, `unlink` ...): `simucli run`, `stats`, `trace`, `info` (the core came from the tool jx86) | a bare machine for an operating system, AVX, threads |
 
 ## Try it
 ```

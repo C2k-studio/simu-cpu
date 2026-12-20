@@ -66,6 +66,8 @@ void x86_wr8(i64 a, i64 v) {
 
 i64 x86_rd(i64 a, i64 sz) {
     if a < 0 || a + sz > x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if sz == 8 { i64^ p = (i64^)@x86_gm[a]; return p[0]; }                          // the host is little endian like x86: one load (speed 2026-12-20)
+    if sz == 4 { int^ q = (int^)@x86_gm[a]; return q[0] & 4294967295; }
     i64 v = 0;
     i64 i = sz - 1;
     while i >= 0 { v = (v << 8) | (x86_gm[a + i] & 255); i -= 1; }
@@ -74,6 +76,8 @@ i64 x86_rd(i64 a, i64 sz) {
 
 void x86_wr(i64 a, i64 sz, i64 v) {
     if a < 0 || a + sz > x86_gsize { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if sz == 8 { i64^ p = (i64^)@x86_gm[a]; p[0] = v; return; }
+    if sz == 4 { int^ q = (int^)@x86_gm[a]; q[0] = (int)(v & 4294967295); return; }
     for i in 0..sz { x86_gm[a + i] = (char)(v & 255); v = v >> 8; }
 }
 
@@ -176,7 +180,12 @@ i64 x86_pfx66; i64 x86_pfxf2; i64 x86_pfxf3; i64 x86_seg;
 i64 x86_rex; i64 x86_rexw; i64 x86_rexr; i64 x86_rexx; i64 x86_rexb;
 i64 x86_mdmod; i64 x86_mdreg; i64 x86_mdrm; i64 x86_ea; i64 x86_ismem;
 
-i64 x86_fetch8() { i64 v = x86_rd8(x86_pc); x86_pc += 1; return v; }
+i64 x86_fetch8() {
+    i64 a = x86_pc;
+    if a < 0 || a >= x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    x86_pc = a + 1;
+    return x86_gm[a] & 255;
+}
 i64 x86_fetch16() { i64 v = x86_rd(x86_pc, 2); x86_pc += 2; return v; }
 i64 x86_fetch32() { i64 v = x86_rd(x86_pc, 4); x86_pc += 4; return v; }
 i64 x86_fetch64() { i64 v = x86_rd(x86_pc, 8); x86_pc += 8; return v; }
@@ -334,6 +343,33 @@ i64 x86_exec(i64 pathp, i64 argv) {
 i64 x86_do_syscall() {
     i64 nr = x86_r[0];
     i64 a1 = x86_r[7]; i64 a2 = x86_r[6]; i64 a3 = x86_r[2]; i64 a4 = x86_r[10];
+    if nr == 24 { return 0; }                                 // sched_yield: nothing else runs on this machine
+    if nr == 82 || nr == 264 {                                // rename, renameat
+        i64 op1 = a1; i64 np1 = a2; i64 od = 0 - 100; i64 nd = 0 - 100;
+        if nr == 264 { od = a1; op1 = a2; nd = a3; np1 = a4; }
+        if op1 <= 0 || op1 >= x86_gsize || np1 <= 0 || np1 >= x86_gsize { return -14; }
+        i64 hp1 = x86_hpath(op1);
+        String keep = "";
+        keep.append((char^)hp1);                              // the host path of the first name is kept: x86_hpath uses one buffer
+        i64 hp2 = x86_hpath(np1);
+        return Sys::call(SYS_RENAME, od, (i64)keep.c(), nd, hp2, 0, 0);
+    }
+    if nr == 83 || nr == 258 {                                // mkdir, mkdirat
+        i64 pp = a1; i64 md = a2; i64 dfd = 0 - 100;
+        if nr == 258 { pp = a2; md = a3; dfd = a1; }
+        if pp <= 0 || pp >= x86_gsize { return -14; }
+        return Sys::call(SYS_MKDIR, dfd, x86_hpath(pp), md, 0, 0, 0);
+    }
+    if nr == 84 || nr == 87 {                                 // rmdir, unlink
+        if a1 <= 0 || a1 >= x86_gsize { return -14; }
+        i64 fl = 0;
+        if nr == 84 { fl = 512; }                             // AT_REMOVEDIR
+        return Sys::call(SYS_UNLINK, 0 - 100, x86_hpath(a1), fl, 0, 0, 0);
+    }
+    if nr == 263 {                                            // unlinkat: the file of the host (upgrade 2026-12-20)
+        if a2 <= 0 || a2 >= x86_gsize { return -14; }
+        return Sys::call(SYS_UNLINK, a1, x86_hpath(a2), a3, 0, 0, 0);
+    }
     if nr == 1 {                                              // write
         if a2 < 0 || a2 + a3 > x86_gsize { return -14; }
         if a3 <= 0 { return 0; }
@@ -1087,6 +1123,86 @@ bool x86_simd_op(i64 op2) {
     return false;
 }
 
+// ---- upgrade 2026-12-20: what the programs of the compiler use and simucli did not know (roundsd roundss pmulld pmovsxbw pmovzxbw popcnt rdtsc)
+// a number rounded as the SSE4.1 instruction round does it (imm: bits 0-1 the mode 0 nearest even, 1 down, 2 up, 3 toward zero; bit 2 set = the mode of MXCSR: nearest)
+double x86_round_d(double x, i64 imm) {
+    i64 mode = imm & 3;
+    if (imm & 4) != 0 { mode = 0; }
+    if x != x { return x; }
+    if x > 4503599627370496.0 || x < 0.0 - 4503599627370496.0 { return x; }
+    double t = (double)(i64)x;
+    double r = t;
+    if mode == 3 { r = t; }
+    else if mode == 1 { if t > x { r = t - 1.0; } }
+    else if mode == 2 { if t < x { r = t + 1.0; } }
+    else {
+        double fl = t;
+        if fl > x { fl = fl - 1.0; }
+        double d = x - fl;
+        if d < 0.5 { r = fl; }
+        else if d > 0.5 { r = fl + 1.0; }
+        else { i64 fi = (i64)fl; if (fi & 1) == 0 { r = fl; } else { r = fl + 1.0; } }
+    }
+    if r == 0.0 && x < 0.0 { return Math::from_bits(0 - 9223372036854775807 - 1); }          // the zero keeps the sign of the number: -0.3 rounds to -0.0
+    return r;
+}
+
+// 66 0F 3A xx: roundss (0A) and roundsd (0B); true when known
+bool x86_op_3a() {
+    i64 op3 = x86_fetch8();
+    if x86_pfx66 == 1 && (op3 == 0x0a || op3 == 0x0b) {
+        x86_modrm(1);
+        i64 imm = x86_fetch8();
+        if op3 == 0x0b {
+            double y = x86_round_d(x86_f64_of(x86_xm_lo(8)), imm);
+            x86_xl[x86_mdreg] = x86_bits_of_f64(y);
+        } else {
+            double y = x86_round_d((double)x86_f32_of(x86_xm_lo(4)), imm);
+            x86_xl[x86_mdreg] = (x86_xl[x86_mdreg] & (0 - 4294967296)) | x86_bits_of_f32((float)y);
+        }
+        return true;
+    }
+    return false;
+}
+
+// 66 0F 38 xx: pmovsxbw (20), pmovzxbw (30), pmulld (40); true when known
+bool x86_op_38() {
+    i64 op3 = x86_fetch8();
+    if x86_pfx66 != 1 { return false; }
+    if op3 == 0x20 || op3 == 0x30 {
+        x86_modrm(0);
+        i64 src = x86_xm_lo(8);
+        i64 lo = 0; i64 hi = 0;
+        for i in 0..8 {
+            i64 b = x86_shr(src, i * 8) & 255;
+            if op3 == 0x20 && b >= 128 { b = b - 256; }
+            i64 w = b & 65535;
+            if i < 4 { lo = lo | (w << (i * 16)); } else { hi = hi | (w << ((i - 4) * 16)); }
+        }
+        x86_xl[x86_mdreg] = lo; x86_xh[x86_mdreg] = hi;
+        return true;
+    }
+    if op3 == 0x40 {
+        x86_modrm(0);
+        i64 slo = x86_xm_lo(8); i64 shi = x86_xm_hi();
+        i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+        i64 a0 = ((d0 & 0xffffffff) * (slo & 0xffffffff)) & 0xffffffff;
+        i64 a1 = ((x86_shr(d0, 32) & 0xffffffff) * (x86_shr(slo, 32) & 0xffffffff)) & 0xffffffff;
+        i64 a2 = ((d1 & 0xffffffff) * (shi & 0xffffffff)) & 0xffffffff;
+        i64 a3 = ((x86_shr(d1, 32) & 0xffffffff) * (x86_shr(shi, 32) & 0xffffffff)) & 0xffffffff;
+        x86_xl[x86_mdreg] = a0 | (a1 << 32); x86_xh[x86_mdreg] = a2 | (a3 << 32);
+        return true;
+    }
+    return false;
+}
+
+i64 x86_popcount(i64 v) {
+    i64 n = 0;
+    i64 x = v;
+    for i in 0..64 { n += x & 1; x = x86_shr(x, 1); }
+    return n;
+}
+
 void x86_step() {
     x86_rip_start = x86_rip;
     x86_pc = x86_rip;
@@ -1397,6 +1513,23 @@ void x86_step() {
         }
         else if op2 == 0xae { x86_modrm(0); if x86_ismem == 1 { if (x86_mdreg & 7) == 3 { x86_wr(x86_ea, 4, 0x1f80); } } }       // fences (no operand), ldmxcsr, stmxcsr
         else if op2 == 0xe7 || op2 == 0x2b { x86_modrm(0); x86_wr(x86_ea, 8, x86_xl[x86_mdreg]); x86_wr(x86_ea + 8, 8, x86_xh[x86_mdreg]); }       // non-temporal stores
+        else if op2 == 0x3a { if !x86_op_3a() { x86_unknown(op, op2); } }
+        else if op2 == 0x38 { if !x86_op_38() { x86_unknown(op, op2); } }
+        else if op2 == 0x31 {                                  // rdtsc: the clock of the host in nanoseconds (it only has to go forward)
+            i64 tsv[2];
+            Sys::clock_gettime(1, @tsv);
+            i64 tick = tsv[0] * 1000000000 + tsv[1];
+            x86_r[0] = tick & 0xffffffff; x86_r[2] = x86_shr(tick, 32) & 0xffffffff;
+        }
+        else if op2 == 0xb8 && x86_pfxf3 == 1 {                 // popcnt
+            x86_modrm(0);
+            i64 pv = x86_rm_read(sz);
+            if sz == 4 { pv = pv & 0xffffffff; } else if sz == 2 { pv = pv & 65535; }
+            i64 pc = x86_popcount(pv);
+            x86_setr(x86_mdreg, sz, pc, x86_rex);
+            x86_cf = 0; x86_sf = 0; x86_of = 0; x86_pf = 0; x86_af = 0;
+            if pv == 0 { x86_zf = 1; } else { x86_zf = 0; }
+        }
         else if x86_sse_op(op2) { }
         else if x86_simd_op(op2) { }
         else { x86_unknown(op, op2); }
