@@ -63,7 +63,15 @@ i64 win_rva_to_off(String f, i64 rva) {
 }
 
 // load a PE file: 1 when it is ready to run (the reason is said when it is not)
+String win_exe_path;                                             // the program as the host sees it (absolute), for GetModuleFileNameW
+
 i64 win_load(String path, String f) {
+    win_exe_path = path + "";
+    if win_exe_path.len > 0 && win_exe_path[0] != '/' {
+        char cwb[1024];
+        i64 cn = Sys::call(SYS_GETCWD, (i64)@cwb, 1000, 0, 0, 0, 0);
+        if cn > 1 { String cw = ""; for q = 0 < cn - 1; q++ { cw.push(cwb[q]); } win_exe_path = cw + "/" + path; }
+    }
     i64 pe = win_u32(f, 0x3c);
     i64 opt = pe + 24;
     if win_u16(f, opt) != 0x20b { jerr << "simucli: " << path << " is not a PE32+ program\n"; return 0; }
@@ -326,7 +334,7 @@ i64 win_put_wide(i64 dst, String s) {
 }
 
 // the call for the folder of the program, the process number and the protection of memory (upgrade 2026-12-20): true when fn is one of them, the result in win_tfr
-bool win_misc(String fn, i64 a1, i64 a2) {
+bool win_misc(String fn, i64 a1, i64 a2, i64 a3) {
     win_tfr = 0;
     if win_same(fn, "VirtualProtect") { win_tfr = 1; return true; }
     if win_same(fn, "GetCurrentProcessId") { win_tfr = Sys::getpid(); return true; }
@@ -334,6 +342,15 @@ bool win_misc(String fn, i64 a1, i64 a2) {
         String p = win_wpath(a1);
         i64 rc = Sys::call(SYS_CHDIR, (i64)p.c(), 0, 0, 0, 0, 0);
         if rc < 0 { win_lasterr = 3; win_tfr = 0; } else { win_tfr = 1; }
+        return true;
+    }
+    if win_same(fn, "GetModuleFileNameW") {                          // (module, buffer, size in units): the path of the program (the Library next to it is found from here)
+        i64 cap = a3 & 0xffffffff;
+        if a2 >= 0 && cap > 0 && a2 + cap * 2 <= x86_gsize {
+            String ep = win_exe_path + "";
+            if ep.len + 1 > cap { ep = ep.slice(0, cap - 1) + ""; }
+            win_tfr = win_put_wide(a2, ep);
+        }
         return true;
     }
     if win_same(fn, "GetCurrentDirectoryW") {                       // (size in units, buffer): the length without the zero; when the buffer is too small, the length with it
@@ -438,7 +455,7 @@ void win_call() {
     else if win_same(fn, "MultiByteToWideChar") { ret = win_widen(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
     else if win_same(fn, "WideCharToMultiByte") { ret = win_narrow(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
     else if win_tf(fn, a1, a2, a3) { ret = win_tfr; }          // time and folders
-    else if win_misc(fn, a1, a2) { ret = win_tfr; }
+    else if win_misc(fn, a1, a2, a3) { ret = win_tfr; }
     else if win_same(fn, "CreateFile2") { ret = win_open(a1, a2, a4); }
     else if win_same(fn, "SetFilePointerEx") {                      // (handle, offset, &position, whence)
         i64 fd = a1 - 0x100;

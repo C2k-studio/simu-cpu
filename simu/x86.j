@@ -1686,8 +1686,9 @@ i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bo
     x86_ilimit = limit;
     if counting { x86_want_count = 1; }
     if tracing { x86_trace = 1; }
-    x86_gsize = 1 << 30;
+    x86_gsize = 1 << 31;                                           // 2 GiB of address space (only what is touched takes memory): the compiler itself has an image of 542 MB (upgrade 2026-12-20)
     x86_gm = (char^)Sys::mmap(x86_gsize);
+    if x86_gm == null { x86_gsize = 1 << 30; x86_gm = (char^)Sys::mmap(x86_gsize); }
     if x86_gm == null { x86_gsize = 1 << 28; x86_gm = (char^)Sys::mmap(x86_gsize); }
     if x86_gm == null { jerr << "simucli: cannot get memory for the program (close apps: the phone is full)\n"; return 0; }
     Result<String, Error> pr = Fs::read_bytes(path);
