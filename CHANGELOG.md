@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+* **The window of a Windows program is shown (owner: "use the popup of cmf" and "show pictures").** Inside the terminal of cmf (`CMF` is set, stdin is a terminal) the virtual window opens the screen window of the app (`7777;gfx;open`), draws the text of `TextOutW` with an 8 x 16 font and the pictures of `SetDIBitsToDevice` (24 or 32 bits, bottom-up or top-down) into it, and takes the keys of the person (letters, Enter, Backspace, Up / Down, Esc or Ctrl-C to end). Elsewhere nothing is shown, but `SIMUCLI_SCREENSHOT=FILE` writes the window as a PPM file when the program ends. `tests/popup_app.py` plays the app in a pseudo terminal (slow: about 2 minutes); `tests/win_image.jex` is checked by `test.sh`.
+* **Fixed: the machine looked hung on a terminal**: what a kernel had printed stayed in the buffer while it waited for a key; it is flushed first now.
+
 ## 0.6.12 (2026-12-20)
 * **Added: `simucli_wingui.exe` again** (it was left out of 0.6.10 and 0.6.11 by mistake; four files now): the window app for Windows is built by `release.sh` from the friend's source, now kept in `gui/` (`simucli_gui_one.part`, `build-one.sh`). It is built with the compiler of the day; **not tried on a real Windows**.
 * **Added to the Windows layer (owner: "run it on simucli"): threads, pipes, a virtual window.** `CreateThread` (threads take turns: one gives the machine away when it waits on an empty pipe, `Sleep`, a poll of the messages, `SwitchToThread`, `WaitForSingleObject`; a deadlock is told and stops with 124), `CreatePipe` with `ReadFile` / `WriteFile` on it, `SetHandleInformation`, `GetExitCodeProcess`, and USER32 / GDI32 (`CreateWindowExW`, `PeekMessageW`, `TextOutW`, `IsWindow`, ... answered by a virtual window; the keys come from the variable `SIMUCLI_KEYS`, `\n` is Enter). `simucli run simucli_wingui.exe` now shows the window app answering `version`. Still missing: `CreateProcessW`, sockets.

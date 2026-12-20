@@ -27,7 +27,7 @@ while time.time() - start < 400:
         shots.append(shot())
     if path and not sent and n >= 1 and time.time() - start > 8:
         os.write(fd, b'version\r'); sent = True; sent_at = len(shots)
-    if sent and len(shots) > sent_at + 1 and not esc:
+    if sent and len(shots) > sent_at and not esc:
         time.sleep(1.0)
         last = shot()
         if last != shots[-1]: shots.append(last)

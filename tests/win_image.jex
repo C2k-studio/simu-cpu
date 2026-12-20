@@ -1,0 +1,50 @@
+// the window of a Windows program shows a picture: a 40 x 30 image (red on the left half, blue on the right, bottom-up 32 bits) and a text.
+// Run on simucli:  SIMUCLI_SCREENSHOT=shot.ppm simucli run win_image.exe   (a PPM file of the window is written when the program ends)
+#import <stdlib>
+#allow syscall
+#define CREATE 131131
+#define GETDC 65600
+#define RELEASEDC 65601
+#define DESTROY 65602
+#define TEXTOUT 65607
+#define SETDIB 131148
+
+void wide(char^ s, char^ w) {
+    i64 i = 0;
+    while s[i] != 0 { w[2 * i] = s[i]; w[2 * i + 1] = 0; i += 1; }
+    w[2 * i] = 0; w[2 * i + 1] = 0;
+}
+
+char px[40 * 30 * 4];
+
+i64 main() {
+    char cls[32]; char title[64]; char txt[32];
+    wide("STATIC", @cls); wide("image", @title); wide("IMG", @txt);
+    i64 a[12];
+    a[0] = 0; a[1] = (i64)@cls; a[2] = (i64)@title; a[3] = 0x10CF0000;
+    a[4] = 0; a[5] = 0; a[6] = 640; a[7] = 400; a[8] = 0; a[9] = 0; a[10] = 0; a[11] = 0;
+    i64 hwnd = syscall(CREATE, (i64)@a);
+    if hwnd == 0 { return 1; }
+    i64 y = 0;
+    while y < 30 {
+        i64 x = 0;
+        while x < 40 {
+            i64 o = (y * 40 + x) * 4;
+            if x < 20 { px[o] = 0; px[o + 1] = 0; px[o + 2] = 255; } else { px[o] = 255; px[o + 1] = 0; px[o + 2] = 0; }   // B G R
+            px[o + 3] = 0;
+            x += 1;
+        }
+        y += 1;
+    }
+    char bmi[48];
+    i64 z = 0; while z < 48 { bmi[z] = 0; z += 1; }
+    bmi[0] = 40; bmi[4] = 40; bmi[8] = 30; bmi[12] = 1; bmi[14] = 32;       // header 40, width 40, height +30 (bottom-up), 1 plane, 32 bits
+    i64 dc = syscall(GETDC, hwnd);
+    i64 b[12];
+    b[0] = dc; b[1] = 100; b[2] = 50; b[3] = 40; b[4] = 30; b[5] = 0; b[6] = 0; b[7] = 0; b[8] = 30; b[9] = (i64)@px; b[10] = (i64)@bmi; b[11] = 0;
+    syscall(SETDIB, (i64)@b);
+    syscall(TEXTOUT, dc, 100, 100, (i64)@txt, 3);
+    syscall(RELEASEDC, hwnd, dc);
+    syscall(DESTROY, hwnd);
+    return 0;
+}

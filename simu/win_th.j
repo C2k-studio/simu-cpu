@@ -5,6 +5,8 @@
 
 i64 wp_n;
 i64 gp_on;
+i64 gp_ready;
+i64 gp_shot_done;
 i64 gui_open;
 i64 gui_polls;
 i64 gui_keypos;
@@ -21,7 +23,7 @@ i64 wt_idle;                   // blocked tries in a row: a deadlock when it get
 
 void wt_init() {
     wt_n = 1; wt_cur = 0; wt_state[0] = 1; wt_idle = 0;
-    wp_n = 0; gp_on = 0; gui_open = 0; gui_polls = 0; gui_keypos = 0; gui_text = 0; gui_keys = ""; gui_keys_read = false;
+    wp_n = 0; gp_on = 0; gp_ready = 0; gp_shot_done = 0; gui_open = 0; gui_polls = 0; gui_keypos = 0; gui_text = 0; gui_keys = ""; gui_keys_read = false;
 }
 
 void wt_save() {
@@ -135,7 +137,17 @@ bool gp_available() {
     if e.is_none() { return false; }
     return Sys::isatty(0) == 0;
 }
+void gp_buffers() {
+    if gp_ready == 1 { return; }
+    gp_ready = 1;
+    gp_px = (char^)Mem::alloc(640 * 400 * 4 + 16);
+    for i in 0..640 * 400 { gp_px[i * 4] = (char)255; gp_px[i * 4 + 1] = (char)255; gp_px[i * 4 + 2] = (char)255; gp_px[i * 4 + 3] = (char)255; }
+    String hx = gui_fonthex();
+    gp_glyph = (char^)Mem::alloc(95 * 16 + 8);
+    for i in 0..95 * 16 { gp_glyph[i] = (char)(gp_hexval(hx[2 * i]) * 16 + gp_hexval(hx[2 * i + 1])); }
+}
 void gp_open() {
+    gp_buffers();
     if gp_on == 1 || !gp_available() { return; }
     String tmp = "/data/local/tmp";
     Option<String> t = Env::get("TMPDIR");
@@ -143,12 +155,7 @@ void gp_open() {
     gp_path = tmp + "/simucli-gfx-" + stg(Sys::getpid());
     gp_fd = Sys::open_write(gp_path.c());
     if gp_fd < 0 { return; }
-    gp_px = (char^)Mem::alloc(640 * 400 * 4 + 16);
-    for i in 0..640 * 400 { gp_px[i * 4] = (char)255; gp_px[i * 4 + 1] = (char)255; gp_px[i * 4 + 2] = (char)255; gp_px[i * 4 + 3] = (char)255; }
     Sys::write(gp_fd, gp_px, 640 * 400 * 4);
-    String hx = gui_fonthex();
-    gp_glyph = (char^)Mem::alloc(95 * 16 + 8);
-    for i in 0..95 * 16 { gp_glyph[i] = (char)(gp_hexval(hx[2 * i]) * 16 + gp_hexval(hx[2 * i + 1])); }
     Sys::tty_get(0, @gp_tio);
     char r[64];
     for i in 0..64 { r[i] = gp_tio[i]; }
@@ -158,7 +165,28 @@ void gp_open() {
     __flush();
     gp_on = 1;
 }
+// SIMUCLI_SCREENSHOT=FILE: the picture of the virtual window is written as a PPM file when the window ends (a test reads it)
+void gp_shot() {
+    if gp_ready != 1 { return; }
+    switch Env::get("SIMUCLI_SCREENSHOT") {
+        Option::Some(f): {
+            if f.len == 0 { return; }
+            String head = "P6\n640 400\n255\n";
+            i64 n = head.len + 640 * 400 * 3;
+            char^ o = (char^)Mem::alloc(n + 8);
+            for i in 0..head.len { o[i] = (char)head[i]; }
+            for p in 0..640 * 400 {
+                o[head.len + p * 3] = gp_px[p * 4 + 2]; o[head.len + p * 3 + 1] = gp_px[p * 4 + 1]; o[head.len + p * 3 + 2] = gp_px[p * 4];
+            }
+            i64 fd = Sys::open_write((f + "").c());
+            if fd >= 0 { Sys::write(fd, o, n); Sys::close(fd); }
+            Mem::free((void^)o);
+        }
+        Option::None: { }
+    }
+}
 void gp_close() {
+    if gp_shot_done == 0 { gp_shot_done = 1; gp_shot(); }
     if gp_on != 1 { return; }
     gp_on = 0;
     jout << "\e]7777;gfx;close\a";
@@ -176,7 +204,7 @@ void gp_present() {
 }
 // TextOutW(dc, x, y, text, length): every letter is a block of 8 x 16 dots, black on white
 void gp_text(i64 x, i64 y, i64 str, i64 n) {
-    if gp_on != 1 || str < 0 || str + 2 * n > x86_gsize { return; }
+    if gp_ready != 1 || str < 0 || str + 2 * n > x86_gsize { return; }
     for i in 0..n {
         i64 c = x86_rd(str + 2 * i, 2);
         if c < 32 || c > 126 { c = '?'; }
@@ -194,6 +222,35 @@ void gp_text(i64 x, i64 y, i64 str, i64 n) {
         }
     }
 }
+// SetDIBitsToDevice(dc, xDest, yDest, w, h, xSrc, ySrc, startScan, lines, bits, bitmapinfo, colourUse): a picture of 24 or 32 bits goes to the window
+void gp_dib(i64 dx, i64 dy, i64 w, i64 sp) {
+    if gp_ready != 1 { return; }
+    i64 xs = x86_rd(sp + 48, 8); i64 ys = x86_rd(sp + 56, 8);          // the 5th argument (the height) is at sp + 40, after the return address and the shadow space
+    i64 lines = x86_rd(sp + 72, 8) & 0xffffffff;
+    i64 bits = x86_rd(sp + 80, 8); i64 bmi = x86_rd(sp + 88, 8);
+    if bmi < 0 || bmi + 40 > x86_gsize || bits < 0 { return; }
+    i64 bw = x86_rd(bmi + 4, 4);
+    i64 bh = x86_rd(bmi + 8, 4); bool up = true;               // a positive height: the first line in the memory is the bottom one
+    if bh >= 0x80000000 { bh = 0x100000000 - bh; up = false; }
+    i64 bpp = x86_rd(bmi + 14, 2);
+    if (bpp != 24 && bpp != 32) || bw <= 0 || bh <= 0 { return; }
+    i64 stride = ((bw * bpp + 31) / 32) * 4;
+    if bits + stride * bh > x86_gsize { return; }
+    for r in 0..lines {
+        i64 sy = ys + r;
+        if sy < 0 || sy >= bh { continue; }
+        i64 mem_row = sy; if up { mem_row = bh - 1 - sy; }
+        for c in 0..w {
+            i64 sx = xs + c;
+            i64 px = dx + c; i64 py = dy + r;
+            if sx < 0 || sx >= bw || px < 0 || px >= 640 || py < 0 || py >= 400 { continue; }
+            i64 at = bits + mem_row * stride + sx * (bpp / 8);
+            i64 o = (py * 640 + px) * 4;
+            gp_px[o] = x86_gm[at]; gp_px[o + 1] = x86_gm[at + 1]; gp_px[o + 2] = x86_gm[at + 2];
+        }
+    }
+    gp_present();
+}
 // the next byte of the keyboard within ms: -1 none
 i64 gp_byte(i64 ms) {
     if !Input::ready(ms) { return 0 - 1; }
@@ -209,6 +266,7 @@ void gp_poll() {
         if c < 0 { return; }
         if c == 3 || c == 4 { gp_close(); gui_open = 0; return; }
         if c == 127 { c = 8; }
+        if c == 10 { c = 13; }                                  // Enter may come as a new line
         if c != 27 { gui_keys.push((char)c); continue; }
         i64 d = gp_byte(80);
         if d < 0 { gp_close(); gui_open = 0; return; }        // Esc alone
@@ -270,7 +328,8 @@ bool win_gui(String fn, i64 a1, i64 a2, i64 a3, i64 a4, i64 sp) {
     }
     if win_same(fn, "GetWindowTextW") { win_tfr = 0; return true; }
     if win_same(fn, "ReleaseDC") { gp_present(); return true; }
-    String quiet = " TranslateMessage DispatchMessageW ReleaseDC SetTextColor SetBkColor SelectObject SetWindowTextW GetStockObject CreateFontW SetDIBitsToDevice SendMessageW ShowWindow ";
+    if win_same(fn, "SetDIBitsToDevice") { gp_dib(a2, a3, a4, sp); return true; }
+    String quiet = " TranslateMessage DispatchMessageW ReleaseDC SetTextColor SetBkColor SelectObject SetWindowTextW GetStockObject CreateFontW SendMessageW ShowWindow ";
     if quiet.contains(" " + fn + " ") { return true; }
     return false;
 }

@@ -137,5 +137,9 @@ printf '/load %s\n/save t1\n/load %s\nt1\ndistro t1\nload t1\ndistro list\n/exit
 # the window app runs on simucli itself (threads, pipes, a virtual window; the keys come from SIMUCLI_KEYS)
 GUI="$(dirname "$0")/gui" sh "$(dirname "$0")/gui/build-one.sh" "$JCMP" >/dev/null 2>&1 && mv simucli_one.exe "$T/wg.exe" && rm -f _one.jex
 SIMUCLI_KEYS='version\n/exit\n' timeout 600 "$S" run "$T/wg.exe" > "$T/o" 2>&1; grep -q "simucli $(cat "$(dirname "$0")/VERSION")" "$T/o" || bad "the window app on simucli"
+# a Windows program shows a picture and a text in its (virtual) window: SIMUCLI_SCREENSHOT writes the window as a PPM file; the dots are looked at
+"$JCMP" -target win64 "$(dirname "$0")/tests/win_image.jex" -o "$T/wi.exe" 2>/dev/null && SIMUCLI_SCREENSHOT="$T/wi.ppm" timeout 120 "$S" run "$T/wi.exe" >/dev/null 2>&1
+HL=$(printf 'P6\n640 400\n255\n' | wc -c)
+[ "$(od -An -tu1 -j $((HL + (55 * 640 + 105) * 3)) -N3 "$T/wi.ppm" 2>/dev/null | tr -s ' ')" = " 255 0 0" ] && [ "$(od -An -tu1 -j $((HL + (55 * 640 + 125) * 3)) -N3 "$T/wi.ppm" 2>/dev/null | tr -s ' ')" = " 0 0 255" ] || bad "the picture in the window"
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
 echo "simucli tests: ok"
