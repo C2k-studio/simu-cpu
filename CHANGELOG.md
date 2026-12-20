@@ -1,7 +1,7 @@
 # Changelog
 
-## Unreleased
-* **Added: `simucli_wingui.exe` again** (it was left out of 0.6.10 and 0.6.11 by mistake): the window app for Windows is built by `release.sh` from the friend's source, now kept in `gui/` (`simucli_gui_one.part`, `build-one.sh`). It is built with the compiler of the day; **not tried on a real Windows**.
+## 0.6.12 (2026-12-20)
+* **Added: `simucli_wingui.exe` again** (it was left out of 0.6.10 and 0.6.11 by mistake; four files now): the window app for Windows is built by `release.sh` from the friend's source, now kept in `gui/` (`simucli_gui_one.part`, `build-one.sh`). It is built with the compiler of the day; **not tried on a real Windows**.
 * **Added to the Windows layer (owner: "run it on simucli"): threads, pipes, a virtual window.** `CreateThread` (threads take turns: one gives the machine away when it waits on an empty pipe, `Sleep`, a poll of the messages, `SwitchToThread`, `WaitForSingleObject`; a deadlock is told and stops with 124), `CreatePipe` with `ReadFile` / `WriteFile` on it, `SetHandleInformation`, `GetExitCodeProcess`, and USER32 / GDI32 (`CreateWindowExW`, `PeekMessageW`, `TextOutW`, `IsWindow`, ... answered by a virtual window; the keys come from the variable `SIMUCLI_KEYS`, `\n` is Enter). `simucli run simucli_wingui.exe` now shows the window app answering `version`. Still missing: `CreateProcessW`, sockets.
 
 ## 0.6.11 (2026-12-20)
