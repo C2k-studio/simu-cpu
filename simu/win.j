@@ -183,6 +183,7 @@ String win_wpath(i64 a) {
 // CreateFile2(name, access, share, disposition): the flags of open
 i64 win_lasterr;
 i64 win_tfr;
+#import "win_font"
 #import "win_th"                                                 // GetLastError
 
 i64 win_open(i64 name, i64 access, i64 how) {
@@ -379,6 +380,7 @@ void win_call() {
     i64 sp = x86_r[4];
     i64 ret = 0;
     if k == 0 {                                                   // the entry function returned: its result is the exit code
+        gp_close();
         x86_running = 0;
         x86_exit_code = x86_r[0] & 255;
         return;
@@ -426,6 +428,7 @@ void win_call() {
     bool f_write = win_same(fn, "WriteFile");
     bool f_read = win_same(fn, "ReadFile");
     if f_exit || f_term {
+        gp_close();
         x86_running = 0;
         x86_exit_code = a1 & 255;
         if f_term { x86_exit_code = a2 & 255; }
@@ -471,7 +474,7 @@ void win_call() {
         if th >= 0 && th < wt_n && wt_state[th] != 2 { wt_block(); return; }
         ret = 0;
     }
-    else if win_same(fn, "Sleep") && wt_n > 1 { ret = 0; }          // another thread may run: no real waiting
+    else if win_same(fn, "Sleep") && wt_n > 1 { ret = 0; if gp_on == 1 { Time::sleep_ms(a1 & 0xffff); } }          // another thread may run: no real waiting
     else if win_same(fn, "SetHandleInformation") { ret = 1; }
     else if win_same(fn, "GetExitCodeProcess") { ret = 0; }
     else if win_one(fn) { ret = 1; }                              // the start of a program of jexcmp: nothing to set up here

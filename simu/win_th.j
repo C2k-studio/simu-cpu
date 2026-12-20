@@ -4,6 +4,7 @@
 // The window is virtual: a window handle, a queue of keys (the variable SIMUCLI_KEYS, with \n for Enter), the text drawn by TextOutW is counted.
 
 i64 wp_n;
+i64 gp_on;
 i64 gui_open;
 i64 gui_polls;
 i64 gui_keypos;
@@ -20,7 +21,7 @@ i64 wt_idle;                   // blocked tries in a row: a deadlock when it get
 
 void wt_init() {
     wt_n = 1; wt_cur = 0; wt_state[0] = 1; wt_idle = 0;
-    wp_n = 0; gui_open = 0; gui_polls = 0; gui_keypos = 0; gui_text = 0; gui_keys = ""; gui_keys_read = false;
+    wp_n = 0; gp_on = 0; gui_open = 0; gui_polls = 0; gui_keypos = 0; gui_text = 0; gui_keys = ""; gui_keys_read = false;
 }
 
 void wt_save() {
@@ -118,6 +119,112 @@ i64 wp_io(bool write, i64 h, i64 buf, i64 n, i64 donep) {
     return 1;
 }
 
+
+// ---------------------------------------------------------------- the popup of cmf: the picture of the window goes to the screen window of the app
+// (the same messages as <popupcanvas>: ESC ] 7777 ; gfx ; open ; W ; H ; PATH BEL, present, close; the keys of the person come on the standard input)
+char^ gp_px;                   // 640 x 400 dots, blue green red alpha
+char^ gp_glyph;                // 95 letters x 16 rows
+i64 gp_fd;
+String gp_path;
+char gp_tio[64];
+
+i64 gp_hexval(i64 c) { if c >= 'a' { return c - 'a' + 10; } if c >= 'A' { return c - 'A' + 10; } return c - '0'; }
+
+bool gp_available() {
+    Option<String> e = Env::get("CMF");
+    if e.is_none() { return false; }
+    return Sys::isatty(0) == 0;
+}
+void gp_open() {
+    if gp_on == 1 || !gp_available() { return; }
+    String tmp = "/data/local/tmp";
+    Option<String> t = Env::get("TMPDIR");
+    if t.is_some() { tmp = t.unwrap(); }
+    gp_path = tmp + "/simucli-gfx-" + stg(Sys::getpid());
+    gp_fd = Sys::open_write(gp_path.c());
+    if gp_fd < 0 { return; }
+    gp_px = (char^)Mem::alloc(640 * 400 * 4 + 16);
+    for i in 0..640 * 400 { gp_px[i * 4] = (char)255; gp_px[i * 4 + 1] = (char)255; gp_px[i * 4 + 2] = (char)255; gp_px[i * 4 + 3] = (char)255; }
+    Sys::write(gp_fd, gp_px, 640 * 400 * 4);
+    String hx = gui_fonthex();
+    gp_glyph = (char^)Mem::alloc(95 * 16 + 8);
+    for i in 0..95 * 16 { gp_glyph[i] = (char)(gp_hexval(hx[2 * i]) * 16 + gp_hexval(hx[2 * i + 1])); }
+    Sys::tty_get(0, @gp_tio);
+    char r[64];
+    for i in 0..64 { r[i] = gp_tio[i]; }
+    r[12] = r[12] & 244;                                   // the keys come one by one: no echo, no line editing, no signals
+    Sys::tty_set(0, @r);
+    jout << "\e]7777;gfx;open;640;400;" << gp_path << "\a";
+    __flush();
+    gp_on = 1;
+}
+void gp_close() {
+    if gp_on != 1 { return; }
+    gp_on = 0;
+    jout << "\e]7777;gfx;close\a";
+    __flush();
+    Sys::tty_set(0, @gp_tio);
+    Sys::close(gp_fd);
+    Fs::remove(gp_path + "");
+}
+void gp_present() {
+    if gp_on != 1 { return; }
+    Sys::lseek(gp_fd, 0, 0);
+    Sys::write(gp_fd, gp_px, 640 * 400 * 4);
+    jout << "\e]7777;gfx;present\a";
+    __flush();
+}
+// TextOutW(dc, x, y, text, length): every letter is a block of 8 x 16 dots, black on white
+void gp_text(i64 x, i64 y, i64 str, i64 n) {
+    if gp_on != 1 || str < 0 || str + 2 * n > x86_gsize { return; }
+    for i in 0..n {
+        i64 c = x86_rd(str + 2 * i, 2);
+        if c < 32 || c > 126 { c = '?'; }
+        for row in 0..16 {
+            i64 bits = gp_glyph[(c - 32) * 16 + row] & 255;
+            for col in 0..8 {
+                i64 px = x + 8 * i + col;
+                i64 py = y + row;
+                if px < 0 || px >= 640 || py < 0 || py >= 400 { continue; }
+                i64 v = 255;
+                if (bits >> (7 - col)) & 1 == 1 { v = 0; }
+                i64 at = (py * 640 + px) * 4;
+                gp_px[at] = (char)v; gp_px[at + 1] = (char)v; gp_px[at + 2] = (char)v;
+            }
+        }
+    }
+}
+// the next byte of the keyboard within ms: -1 none
+i64 gp_byte(i64 ms) {
+    if !Input::ready(ms) { return 0 - 1; }
+    char b[2];
+    i64 n = Sys::read(0, @b, 1);
+    if n <= 0 { return 0 - 1; }
+    return b[0] & 255;
+}
+// what the person did: letters go to the queue of keys (1 = Up, 2 = Down for the history); a closed window or Esc / Ctrl-C ends the window
+void gp_poll() {
+    while gp_on == 1 {
+        i64 c = gp_byte(0);
+        if c < 0 { return; }
+        if c == 3 || c == 4 { gp_close(); gui_open = 0; return; }
+        if c == 127 { c = 8; }
+        if c != 27 { gui_keys.push((char)c); continue; }
+        i64 d = gp_byte(80);
+        if d < 0 { gp_close(); gui_open = 0; return; }        // Esc alone
+        if d == '[' {
+            i64 e = gp_byte(80);
+            if e == 'A' { gui_keys.push((char)1); } else if e == 'B' { gui_keys.push((char)2); }
+            continue;
+        }
+        if d == ']' {
+            String m = "";
+            while m.len < 200 { i64 x = gp_byte(500); if x < 0 || x == 7 { break; } m.push((char)x); }
+            if m.starts_with("7777;gfx-closed") || m.starts_with("7777;gfx-error") { gp_on = 0; gui_open = 0; Sys::tty_set(0, @gp_tio); return; }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- the virtual window (USER32, GDI32)
 
 void gui_load_keys() {
@@ -137,13 +244,15 @@ void gui_load_keys() {
 // the functions of USER32 and GDI32: true when it was answered, the result in win_tfr
 bool win_gui(String fn, i64 a1, i64 a2, i64 a3, i64 a4, i64 sp) {
     win_tfr = 1;
-    if win_same(fn, "CreateWindowExW") { gui_open = 1; win_tfr = 0x5000; return true; }
+    if win_same(fn, "CreateWindowExW") { gui_open = 1; win_tfr = 0x5000; gp_open(); return true; }
     if win_same(fn, "PeekMessageW") {                        // (&msg, window, min, max, remove): the keys of SIMUCLI_KEYS, then nothing
         if !gui_keys_read { gui_load_keys(); }
+        if gp_on == 1 { gp_poll(); }
         if gui_keypos < gui_keys.len && a1 >= 0 && a1 + 48 <= x86_gsize {
             for i = 0 < 48; i++ { x86_gm[a1 + i] = 0; }
-            x86_wr(a1 + 8, 4, 0x102);                        // WM_CHAR
-            x86_wr(a1 + 16, 8, gui_keys[gui_keypos] & 255);
+            i64 kc = gui_keys[gui_keypos] & 255;
+            if kc == 1 || kc == 2 { x86_wr(a1 + 8, 4, 0x100); x86_wr(a1 + 16, 8, 38 + 2 * (kc - 1)); }   // WM_KEYDOWN: Up 38, Down 40
+            else { x86_wr(a1 + 8, 4, 0x102); x86_wr(a1 + 16, 8, kc); }                                  // WM_CHAR
             gui_keypos += 1; gui_polls = 0;
             return true;
         }
@@ -151,15 +260,16 @@ bool win_gui(String fn, i64 a1, i64 a2, i64 a3, i64 a4, i64 sp) {
         win_tfr = 0;
         return true;
     }
-    if win_same(fn, "IsWindow") { win_tfr = 1; if gui_open == 0 || gui_polls > 20000 { win_tfr = 0; } return true; }
-    if win_same(fn, "DestroyWindow") { gui_open = 0; return true; }
+    if win_same(fn, "IsWindow") { win_tfr = 1; if gui_open == 0 || (gui_polls > 20000 && gp_on != 1) { win_tfr = 0; } return true; }
+    if win_same(fn, "DestroyWindow") { gui_open = 0; gp_close(); return true; }
     if win_same(fn, "GetDC") { win_tfr = 0x6000; return true; }
-    if win_same(fn, "TextOutW") { gui_text += 1; return true; }
+    if win_same(fn, "TextOutW") { gui_text += 1; gp_text(a2, a3, a4, x86_rd(sp + 40, 8) & 0xffffffff); return true; }
     if win_same(fn, "GetClientRect") {
         if a2 >= 0 && a2 + 16 <= x86_gsize { x86_wr(a2, 4, 0); x86_wr(a2 + 4, 4, 0); x86_wr(a2 + 8, 4, 640); x86_wr(a2 + 12, 4, 400); }
         return true;
     }
     if win_same(fn, "GetWindowTextW") { win_tfr = 0; return true; }
+    if win_same(fn, "ReleaseDC") { gp_present(); return true; }
     String quiet = " TranslateMessage DispatchMessageW ReleaseDC SetTextColor SetBkColor SelectObject SetWindowTextW GetStockObject CreateFontW SetDIBitsToDevice SendMessageW ShowWindow ";
     if quiet.contains(" " + fn + " ") { return true; }
     return false;

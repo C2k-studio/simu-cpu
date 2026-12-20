@@ -669,6 +669,7 @@ i64 sm_uart_ld(i64 addr) {
         if !sm_rx_have && sm_rx_has_pending { sm_rx_byte = sm_rx_pending; sm_rx_has_pending = false; sm_rx_have = true; }
         if !sm_rx_have {
             if sm_text_mode && sm_tg_dirty { sm_text_render(); }
+            Sys::write(1, null, 0);                                   // what the machine printed is shown before it waits for a key
             char one[2];
             i64 n = Sys::read(0, @one, 1);
             if n > 0 && (one[0] & 255) == 27 {                       // a message of the app (ESC ] ... BEL, a touch) is no key: it is read to its end and dropped
