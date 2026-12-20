@@ -133,6 +133,6 @@ if [ "$(uname -m)" = x86_64 ]; then
 fi
 # the cache of builds, /recent, /save and the saved name
 SIMUCLI_HOME="$T/h" "$S" set compiler "$JCMP" >/dev/null 2>&1
-printf '/load %s\n/save t1\n/load %s\nt1\n/exit\n' "$(dirname "$0")/examples/hello.jex" "$(dirname "$0")/examples/hello.jex" | SIMUCLI_HOME="$T/h" "$S" > "$T/o" 2>&1; grep -q "is in the cache" "$T/o" && grep -q "saved as t1" "$T/o" || bad "the cache / save"
+printf '/load %s\n/save t1\n/load %s\nt1\ndistro t1\nload t1\ndistro list\n/exit\n' "$(dirname "$0")/examples/hello.jex" "$(dirname "$0")/examples/hello.jex" | SIMUCLI_HOME="$T/h" "$S" > "$T/o" 2>&1; grep -q "is in the cache" "$T/o" && grep -q "saved as t1" "$T/o" && [ "$(grep -c "is in the cache" "$T/o")" -ge 3 ] && grep -q "saved names" "$T/o" || bad "the cache / save"
 sh "$(dirname "$0")/test_x86.sh" || bad "the x86-64 core"
 echo "simucli tests: ok"

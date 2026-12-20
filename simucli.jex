@@ -27,7 +27,7 @@ String read_text_line(bool hidden) {
 #import "s86_dis"                 // the disassembler of /step on x86-64
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
 
-String s86_version() { return "0.6.10"; }
+String s86_version() { return "0.6.11"; }
 
 // ---------------------------------------------------------------- settings: ~/.config/simucli/config, lines NAME VALUE
 String[] set_name;
@@ -839,6 +839,13 @@ String pick_entry(String what) {
     return "";
 }
 
+void show_saved_names() {
+    String[] sv = file_lines(saved_file());
+    if sv.len == 0 { return; }
+    jout << "saved names (type the name, or distro NAME, or load NAME):\n";
+    for i in 0..sv.len { String[] f = sv[i].split("\t"); if f.len >= 2 { jout << "  " << f[0] << "  " << f[1] << "\n"; } }
+}
+
 bool saved_has(String name) {
     String[] sv = file_lines(saved_file());
     for i in 0..sv.len { String[] f = sv[i].split("\t"); if f.len >= 2 && f[0] == name { return true; } }
@@ -1488,6 +1495,7 @@ i64 distro_cli(String[] a) {                                      // a[2] is the
         Result<String[], Error> r = Dir::list(cfg_dir() + "/distros");
         if r.is_ok() { for d in r.unwrap() { jout << d << "\n"; n += 1; } }
         if n == 0 { jerr << "no distro yet (simucli distro add NAME FROM)\n"; }
+        show_saved_names();
         return 0;
     }
     bool is_add = sub == "add";
@@ -1572,6 +1580,8 @@ bool command(String line) {
         w = t;
         c = w[0] + "";
     }
+    bool dsaved = false;
+    if c == "distro" && w.len == 2 { dsaved = saved_has(w[1] + ""); }
     if c == "exit" || c == "quit" || c == "q" { return false; }
     if c == "menu" { return menu_command(); }
     if c == "help" && w.len > 1 { String t = w[1] + ""; cli_help(t + ""); }
@@ -1584,6 +1594,9 @@ bool command(String line) {
         m_boot = c == "boot" || virt;
         m_args = arr(4);
         for i in 1..w.len { m_args.push(w[i] + ""); }
+        bool is_file = Fs::exists(real_path(w[1] + ""));
+        bool is_saved = saved_has(w[1] + "");
+        if !is_file && is_saved { return command("/fload " + w[1]); }
         if open_program(w[1] + "") { say_loaded(); recent_add(m_source + "", m_args); }
     }
     else if c == "fload" || c == "recent" || c == "save" || c == "cache" {
@@ -1682,6 +1695,9 @@ bool command(String line) {
         if w.len < 2 { jout << "video topics: fps\n"; cfg_pick("fps"); }
         else if w[1] == "fps" { if w.len < 3 { cfg_pick("fps"); } else { cfg_set("fps", w[2] + ""); } }
         else { jerr << "simucli: video has the topic fps\n"; }
+    }
+    else if dsaved {
+        return command("/fload " + w[1]);
     }
     else if c == "distro" && w.len < 2 {
         cfg_pick("distro_view");
