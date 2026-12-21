@@ -48,5 +48,8 @@ python3 tests/mk_boot2.py "$T/boot2.img"
 # stage P3: interrupt vector, PIT timer interrupts, hlt, iret, the VGA text screen
 python3 tests/mk_boot3.py "$T/boot3.bin"
 [ "$("$S" pc "$T/boot3.bin" 2>&1)" = "TICK" ] || fail "pc: the timer interrupt test does not show TICK"
+# stage P4: protected mode (lgdt, cr0, far jump), 32-bit code, an IDT gate, INT 80h, iretd
+python3 tests/mk_boot4.py "$T/boot4.bin"
+[ "$("$S" pc "$T/boot4.bin" 2>&1)" = "OKPM" ] || fail "pc: the protected mode test does not show OKPM"
 echo "passed $ok, failed $bad"; [ $bad = 0 ]
 echo "simucli x86-64 tests: ok"

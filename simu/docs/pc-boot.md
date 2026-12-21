@@ -28,6 +28,7 @@ no segments, no paging, no interrupts). Every stage below ends with a test in te
 * P2 mostly done: INT 10h/13h (CHS + LBA)/15h E820/16h/1Ah, shifts, mul/div, pushf/popf, retf, 0F jcc/movzx/movsx (tests/mk_boot2.py). Missing: iret and a real interrupt table, cmps/scas, rcl/rcr, 64-bit div.
 
 * P3 started (2026-12-21): IVT + iret + cli/sti, PIC (IRQ0, mask, EOI), PIT channel 0 (1 tick = 4 instructions), generic in/out, serial 3F8, VGA text dump at the end (tests/mk_boot3.py). Missing: keyboard IRQ1 + PS/2, RTC/CMOS values, IRQ routing beyond IRQ0, slave PIC.
+* P4 started (2026-12-21): protected mode 32-bit: GDT descriptors (base, D/B bits), 32-bit ModRM+SIB, operand/address size from CS.D and 66/67, lgdt/lidt, mov crN, far jmp/call/ret, IDT gates, iretd, pushad/popad, PIC remap (ICW2) (tests/mk_boot4.py). Missing: limits and rights checks, rings and TSS, LDT, more 0F instructions, paging (P5).
 
 ## Next
-P3 rest: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).
+P5 (long mode + paging), then P3 rest: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).
