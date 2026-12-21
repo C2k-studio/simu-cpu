@@ -26,6 +26,7 @@ String read_text_line(bool hidden) {
 }
 #import "s86_line"
 #import "s86_dis"                 // the disassembler of /step on x86-64
+#import "machine"                // the machine profiles: machine list | info | use (machine/*.machine)
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
 
 String s86_version() { return "0.6.15"; }
@@ -80,6 +81,7 @@ String cfg_dir() {
 void cfg_defaults() {
     set_name = arr(12); set_val = arr(12); set_help = arr(12);
     cfg_one("target", "auto", "auto | virt | arm64 | x86-64 (virt: the empty ARM64 machine)");
+    cfg_one("machine", "none", "the machine profile chosen with  machine use NAME  (machine list shows them)");
     cfg_one("cpu", "auto", "auto | arm64 | x86-64 (auto: the file tells)");
     cfg_one("ram", "64", "MB of the empty machine, 1..1024");
     cfg_one("limit", "0", "stop after N instructions, 0 none");
@@ -1707,6 +1709,7 @@ bool command(String line) {
         cfg_pick("distro_view");
         if cfg("distro_view") == "graphics" { jout << "graphics needs a screen or the popup of the app: it is kept, and used when one is there; a terminal gets the terminal view\n"; }
     }
+    else if c == "machine" { machine_run(w); }
     else if c == "login" || c == "distro" || c == "trace" || c == "cpus" {
         String self = stg(Sys::arg(0));
         String[] a = arr(8);
@@ -2041,7 +2044,7 @@ i64 main() {
     }
     // a first word that is no command and no file
     if c.find("/") < 0 && c.find(".") < 0 && !c.starts_with("-") {
-        String all = "run stats trace info login distro config set demo boot map cpus pc load defaults version help home setup uninstall update";
+        String all = "run stats trace info login distro config set demo boot map cpus machine pc load defaults version help home setup uninstall update";
         bool is_cmd = false;
         String one = "";
         for i = 0 < all.len + 1; i++ {
@@ -2075,6 +2078,7 @@ i64 main() {
     if c == "config" { cfg_show(); return 0; }
     if c == "set" { if a.len < 4 { jerr << "simucli set NAME VALUE\n"; return 2; } if cfg_set(a[2] + "", a[3] + "") { return 0; } return 2; }
     if c == "cpus" { cpus_text(); return 0; }
+    if c == "machine" { String[] mw = arr(4); mw.push("machine"); for i = 2 < a.len; i++ { mw.push(a[i] + ""); } machine_run(mw); return 0; }
     if c == "pc" {                                                  // simucli pc BOOTSECTOR [LIMIT]: run a PC boot sector (real mode)
         if a.len < 3 { jerr << "simucli: pc needs a boot sector file (512 bytes ending with 55 AA)\n"; return 2; }
         i64 lim = 0;
