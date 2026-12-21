@@ -1988,6 +1988,8 @@ i64 do_setup() {
 }
 
 i64 main() {
+    host_name = "simucli";                          // the engine writes its messages with this name and reads its options from SIMUCLI_NAME (simu-core/host.j)
+    host_env = "SIMUCLI_";
     // the command was called simu86 before 0.5.0: a link or a copy with that name says so once, then works as simucli
     String own = stg(Sys::arg(0));
     if own.ends_with("simu86") { jerr << "simu86 is now called simucli (this name still works for a few releases)\n"; }

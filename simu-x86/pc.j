@@ -312,7 +312,7 @@ void pc_bios(i64 n) {
     }
     if n == 0x1a { if ah == 0 { x86_r[0] = 0; pc_reg16(1, 0); pc_reg16(2, 0); } else { x86_cf = 0; } return; }
     if n == 0x19 || n == 0x18 { pc_halted = 1; return; }
-    jerr << "simucli pc: INT " << tohex(n) << " AH=" << tohex(ah) << " is not in the BIOS yet\n";
+    jerr << host_prefix() << "pc: INT " << tohex(n) << " AH=" << tohex(ah) << " is not in the BIOS yet\n";
     pc_halted = 1; x86_exit_code = 1;
 }
 
@@ -371,13 +371,13 @@ void pc_group3(i64 size) {
         x86_cf = c; x86_of = c;
         return;
     }
-    if v == 0 { jerr << "simucli pc: divide by zero at " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << "\n"; pc_halted = 1; x86_exit_code = 1; return; }
+    if v == 0 { jerr << host_prefix() << "pc: divide by zero at " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << "\n"; pc_halted = 1; x86_exit_code = 1; return; }
     i64 dividend = 0;
     if size == 1 { dividend = x86_r[0] & 0xffff; }
     else if size == 2 { dividend = ((x86_r[2] & 0xffff) << 16) | (x86_r[0] & 0xffff); }
     else { dividend = ((x86_r[2] & 0xffffffff) << 32) | (x86_r[0] & 0xffffffff); }
     i64 q = 0; i64 rem = 0;
-    if pc_reg == 6 { if size == 4 && x86_ult(dividend, 0) == false && dividend < 0 { pc_halted = 1; x86_exit_code = 1; jerr << "simucli pc: 64-bit div is not supported yet\n"; return; } q = dividend / v; rem = dividend % v; }
+    if pc_reg == 6 { if size == 4 && x86_ult(dividend, 0) == false && dividend < 0 { pc_halted = 1; x86_exit_code = 1; jerr << host_prefix() << "pc: 64-bit div is not supported yet\n"; return; } q = dividend / v; rem = dividend % v; }
     else {
         i64 dv = dividend; if size == 1 { dv = x86_sx(dividend, 2); } else if size == 2 { dv = x86_sx(dividend, 4); }
         i64 sv = x86_sx(v, size);
@@ -422,7 +422,7 @@ void pc_cr_write(i64 idx, i64 v) {
             pc_lma = 0; pc_cs64 = 0; pc_efer = pc_efer & ~0x400;
             x86_pg = 2; x86_cr3 = pc_cr[3]; x86_tlb_flush();
         } else if pg == 1 {
-            jerr << "simucli pc: PAE paging without long mode is not supported\n"; pc_halted = 1; x86_exit_code = 1;
+            jerr << host_prefix() << "pc: PAE paging without long mode is not supported\n"; pc_halted = 1; x86_exit_code = 1;
         } else { pc_lma = 0; pc_cs64 = 0; pc_efer = pc_efer & ~0x400; x86_pg = 0; }
         return;
     }
@@ -446,7 +446,7 @@ void pc_deliver64(i64 vec, i64 err, bool has_err) {
     i64 g = pc_idt_base + vec * 16;
     i64 lo = x86_rd(g, 4); i64 hi = x86_rd(g + 4, 4); i64 up = x86_rd(g + 8, 4);
     if (lo | hi | up) == 0 {
-        jerr << "simucli pc: no handler for vector " << tohex(vec) << " at rip=0x" << tohex(x86_rip) << " (a triple fault)\n";
+        jerr << host_prefix() << "pc: no handler for vector " << tohex(vec) << " at rip=0x" << tohex(x86_rip) << " (a triple fault)\n";
         pc_halted = 1; x86_exit_code = 1; return;
     }
     i64 typ = (hi >> 8) & 31;
@@ -490,7 +490,7 @@ void pc_tick() {
 }
 
 void pc_bad(i64 op) {
-    jerr << "simucli pc: opcode 0x" << tohex(op) << " is not implemented at " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << "\n";
+    jerr << host_prefix() << "pc: opcode 0x" << tohex(op) << " is not implemented at " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << "\n";
     pc_halted = 1; x86_exit_code = 1;
 }
 
@@ -950,7 +950,7 @@ void pc_step64() {
                 if x86_mdreg == 2 { pc_gdt_lim = lim; pc_gdt_base = bs; } else { pc_idt_lim = lim; pc_idt_base = bs; }
             } else if x86_ismem == 1 && x86_mdreg == 7 { x86_tlb_flush(); }
             else if x86_ismem == 0 && x86_mdreg == 7 && x86_mdrm == 0 { i64 t = x86_gsbase; x86_gsbase = pc_kgs; pc_kgs = t; }          // swapgs
-            else { jerr << "simucli pc: 0F 01 /" << tohex(x86_mdreg) << " is not implemented\n"; pc_halted = 1; x86_exit_code = 1; }
+            else { jerr << host_prefix() << "pc: 0F 01 /" << tohex(x86_mdreg) << " is not implemented\n"; pc_halted = 1; x86_exit_code = 1; }
         }
     }
     if x86_pf_flag == 1 {                                               // a page fault: the instruction is given up and #PF (vector 14) comes
@@ -966,9 +966,9 @@ void pc_step64() {
 i64 pc_boot(String path, i64 limit) {
     x86_gsize = 1 << 26;                                            // 64 MiB of RAM (only what is touched takes memory)
     x86_gm = (char^)Sys::mmap(x86_gsize);
-    if x86_gm == null { jerr << "simucli: cannot get memory\n"; return 1; }
+    if x86_gm == null { jerr << host_prefix() << "cannot get memory\n"; return 1; }
     Result<String, Error> pr = Fs::read_bytes(path);
-    if !pr.is_ok() { jerr << "simucli: cannot read " << path << "\n"; return 1; }
+    if !pr.is_ok() { jerr << host_prefix() << "cannot read " << path << "\n"; return 1; }
     String f = pr.unwrap();
     pc_nkeys = 0; pc_kpos = 0;
     if Sys::isatty(0) == 0 {                                          // keys from a pipe or a file: all of them are read now
@@ -986,7 +986,7 @@ i64 pc_boot(String path, i64 limit) {
         i64 cat = 0;
         for i in 0..4 { cat = cat | ((f[17 * 2048 + 0x47 + i] & 255) << (8 * i)); }
         i64 e = cat * 2048 + 32;
-        if cat <= 0 || e + 32 > f.len || (f[e] & 255) != 0x88 { jerr << "simucli: " << path << " is a CD without a boot entry (BIOS)\n"; return 1; }
+        if cat <= 0 || e + 32 > f.len || (f[e] & 255) != 0x88 { jerr << host_prefix() << path << " is a CD without a boot entry (BIOS)\n"; return 1; }
         i64 seg = (f[e + 2] & 255) | ((f[e + 3] & 255) << 8);
         i64 cnt = (f[e + 6] & 255) | ((f[e + 7] & 255) << 8);
         i64 rba = 0;
@@ -995,11 +995,11 @@ i64 pc_boot(String path, i64 limit) {
         if cnt < 1 { cnt = 1; }
         nbytes = cnt * 512;
         pc_secsize = 2048; pc_boot_drive = 0xe0; pc_cd_lba = rba;
-        if rba * 2048 + nbytes > f.len { jerr << "simucli: the boot image of " << path << " is outside the file\n"; return 1; }
+        if rba * 2048 + nbytes > f.len { jerr << host_prefix() << "the boot image of " << path << " is outside the file\n"; return 1; }
         for i in 0..nbytes { x86_gm[load_at + i] = f[rba * 2048 + i]; }
     } else {
         if f.len < 512 || (f[510] & 255) != 0x55 || (f[511] & 255) != 0xaa {
-            jerr << "simucli: " << path << " is not a boot sector (512 bytes ending with 55 AA) and not a CD with a boot entry\n"; return 1;
+            jerr << host_prefix() << path << " is not a boot sector (512 bytes ending with 55 AA) and not a CD with a boot entry\n"; return 1;
         }
         for i in 0..512 { x86_gm[load_at + i] = f[i]; }
     }
@@ -1015,8 +1015,8 @@ i64 pc_boot(String path, i64 limit) {
     x86_exit_code = 0; pc_halted = 0; pc_n = 0;
     x86_cpl = 0; x86_wp = 0; x86_nxe = 0; x86_pse = 0; x86_gsbase = 0; pc_tr_base = 0; pc_kgs = 0;
     x86_running = 1; x86_pg = 0; x86_pf_flag = 0; pc_lma = 0; pc_cs64 = 0; pc_efer = 0;
-    switch Env::get("SIMUCLI_PCWATCH") { Option::Some(v): { if v.len > 0 { i64 w = 0; for i in 0..v.len { i64 c = v[i]; i64 d = 0; if c >= 48 && c <= 57 { d = c - 48; } else if c >= 97 && c <= 102 { d = c - 87; } w = w * 16 + d; } pc_watch = w; } } Option::None: { } }
-    switch Env::get("SIMUCLI_PCTRACE") { Option::Some(v): { if v.len > 0 { pc_trace = 1; x86_trace = 1; } } Option::None: { } }
+    switch host_option("PCWATCH") { Option::Some(v): { if v.len > 0 { i64 w = 0; for i in 0..v.len { i64 c = v[i]; i64 d = 0; if c >= 48 && c <= 57 { d = c - 48; } else if c >= 97 && c <= 102 { d = c - 87; } w = w * 16 + d; } pc_watch = w; } } Option::None: { } }
+    switch host_option("PCTRACE") { Option::Some(v): { if v.len > 0 { pc_trace = 1; x86_trace = 1; } } Option::None: { } }
     pc_if = 0; pc_hlt = 0; pc_imr = 0; pc_isr = 0; pc_irq0 = 0; pc_pit_on = 0; pc_printed = 0;
     while pc_halted == 0 {
         if limit > 0 && pc_n >= limit { return 2; }

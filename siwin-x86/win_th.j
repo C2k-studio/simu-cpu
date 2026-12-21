@@ -49,7 +49,7 @@ void wt_yield() {
 void wt_block() {
     wt_idle += 1;
     if wt_idle > 300000 {
-        jerr << "simucli: every thread waits (a deadlock): the program is stopped\n";
+        jerr << host_prefix() << "every thread waits (a deadlock): the program is stopped\n";
         x86_running = 0; x86_exit_code = 124; return;
     }
     wt_yield();
@@ -168,7 +168,7 @@ void gp_open() {
 // SIMUCLI_SCREENSHOT=FILE: the picture of the virtual window is written as a PPM file when the window ends (a test reads it)
 void gp_shot() {
     if gp_ready != 1 { return; }
-    switch Env::get("SIMUCLI_SCREENSHOT") {
+    switch host_option("SCREENSHOT") {
         Option::Some(f): {
             if f.len == 0 { return; }
             String head = "P6\n640 400\n255\n";
@@ -288,7 +288,7 @@ void gp_poll() {
 void gui_load_keys() {
     gui_keys_read = true;
     gui_keys = "";
-    switch Env::get("SIMUCLI_KEYS") {
+    switch host_option("KEYS") {
         Option::Some(v): {
             i64 i = 0;
             while i < v.len {

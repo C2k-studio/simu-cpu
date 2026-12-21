@@ -30,10 +30,11 @@ char x86_hbuf[8192];
 bool x86_pass_env;                   // the variables of this machine go to the program (--no-env: none)
 i64 x86_xl[16];                      // the registers xmm0..xmm15: the low and the high 64 bits
 i64 x86_xh[16];
+#import "host"                     // the Host of the front end (simu-core)
 #import "win"                      // the Windows layer: a PE file, and the kernel32 functions it calls (a part of its own)
 
 void x86_fault(String msg) {
-    jerr << "simucli: " << msg << " at rip=0x" << tohex(x86_rip) << "\n";
+    jerr << host_prefix() << msg << " at rip=0x" << tohex(x86_rip) << "\n";
     x86_running = 0;
     x86_exit_code = 139;
 }
@@ -659,7 +660,7 @@ i64 x86_do_syscall() {
         return 0;
     }
     if nr == 131 || nr == 100132 { return 0; }                                                  // sigaltstack: there are no signals here, nothing to do
-    jerr << "simucli: the system call " << nr << " is not implemented (the program goes on with an error from it)\n";
+    jerr << host_prefix() << "the system call " << nr << " is not implemented (the program goes on with an error from it)\n";
     return -38;
 }
 
@@ -669,7 +670,7 @@ i64 x86_rip_start;
 void x86_unknown(i64 op, i64 op2) {
     String bytes = "";
     for i in 0..8 { bytes = bytes + padl(tohex(x86_rd8(x86_rip_start + i)), 2) + " "; }
-    jerr << "simucli: unknown instruction " << tohex(op) << " " << tohex(op2) << "  [" << bytes << "] at rip=0x" << tohex(x86_rip_start) << "\n";
+    jerr << host_prefix() << "unknown instruction " << tohex(op) << " " << tohex(op2) << "  [" << bytes << "] at rip=0x" << tohex(x86_rip_start) << "\n";
     x86_running = 0;
     x86_exit_code = 132;
 }
@@ -1633,15 +1634,15 @@ void x86_step() {
 
 i64 x86_load_elf(String path, String[] args, i64 first_arg) {
     Result<String, Error> rr = Fs::read_bytes(path);
-    if rr.is_err() { jerr << "simucli: cannot read " << path << "\n"; return 0; }
+    if rr.is_err() { jerr << host_prefix() << "cannot read " << path << "\n"; return 0; }
     String f = rr.unwrap();
-    if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { jerr << "simucli: " << path << " is not an ELF file\n"; return 0; }
-    if (f[4] & 255) != 2 { jerr << "simucli: " << path << " is a 32 bit program; simucli runs 64 bit ones\n"; return 0; }
+    if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { jerr << host_prefix() << path << " is not an ELF file\n"; return 0; }
+    if (f[4] & 255) != 2 { jerr << host_prefix() << path << " is a 32 bit program; simucli runs 64 bit ones\n"; return 0; }
     i64 machine = ((f[19] & 255) << 8) | (f[18] & 255);
-    if machine != 0x3e { jerr << "simucli: " << path << " is not an x86-64 program (the machine number of its header is " << machine << ")\n"; return 0; }
+    if machine != 0x3e { jerr << host_prefix() << path << " is not an x86-64 program (the machine number of its header is " << machine << ")\n"; return 0; }
     i64 etype = ((f[17] & 255) << 8) | (f[16] & 255);
     if etype != 2 {
-        jerr << "simucli: " << path << " is a dynamic or position independent program (it needs a loader and libraries); simucli runs static ones.\n";
+        jerr << host_prefix() << path << " is a dynamic or position independent program (it needs a loader and libraries); simucli runs static ones.\n";
         jerr << "      Make one with:  clang -static -no-pie -nostdlib ...   (or a program of jexcmp)\n";
         return 0;
     }
@@ -1663,7 +1664,7 @@ i64 x86_load_elf(String path, String[] args, i64 first_arg) {
             filesz = filesz | ((f[o + 32 + i] & 255) << (8 * i));
             memsz = memsz | ((f[o + 40 + i] & 255) << (8 * i));
         }
-        if vaddr < 0 || vaddr + memsz > x86_gsize / 2 { jerr << "simucli: a segment is outside the guest memory (0x" << tohex(vaddr) << ")\n"; return 0; }
+        if vaddr < 0 || vaddr + memsz > x86_gsize / 2 { jerr << host_prefix() << "a segment is outside the guest memory (0x" << tohex(vaddr) << ")\n"; return 0; }
         for i in 0..filesz { x86_gm[vaddr + i] = f[off + i]; }
         if vaddr + memsz > top { top = vaddr + memsz; }
     }
@@ -1783,7 +1784,7 @@ i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bo
     x86_gm = (char^)Sys::mmap(x86_gsize);
     if x86_gm == null { x86_gsize = 1 << 30; x86_gm = (char^)Sys::mmap(x86_gsize); }
     if x86_gm == null { x86_gsize = 1 << 28; x86_gm = (char^)Sys::mmap(x86_gsize); }
-    if x86_gm == null { jerr << "simucli: cannot get memory for the program (close apps: the phone is full)\n"; return 0; }
+    if x86_gm == null { jerr << host_prefix() << "cannot get memory for the program (close apps: the phone is full)\n"; return 0; }
     Result<String, Error> pr = Fs::read_bytes(path);
     bool is_pe = false;
     String pdata = "";
@@ -1852,7 +1853,7 @@ void x86_report_kinds() {
 
 // the opcodes that ran most (simucli run --count)
 void x86_report_ops() {
-    jerr << "simucli: " << x86_icount << " instructions\n";
+    jerr << host_prefix() << x86_icount << " instructions\n";
     for rank in 0..12 {
         i64 best = -1; i64 bc = 0;
         for k in 0..512 { if x86_ops[k] > bc { bc = x86_ops[k]; best = k; } }

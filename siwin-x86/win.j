@@ -74,15 +74,15 @@ i64 win_load(String path, String f) {
     }
     i64 pe = win_u32(f, 0x3c);
     i64 opt = pe + 24;
-    if win_u16(f, opt) != 0x20b { jerr << "simucli: " << path << " is not a PE32+ program\n"; return 0; }
+    if win_u16(f, opt) != 0x20b { jerr << host_prefix() << path << " is not a PE32+ program\n"; return 0; }
     i64 entry = win_u32(f, opt + 16);
     i64 base = win_u64(f, opt + 24);
     i64 size_image = win_u32(f, opt + 56);
     i64 size_headers = win_u32(f, opt + 60);
     i64 dll = win_u16(f, pe + 22) & 0x2000;
-    if dll != 0 { jerr << "simucli: " << path << " is a DLL; simucli runs programs (.exe)\n"; return 0; }
+    if dll != 0 { jerr << host_prefix() << path << " is a DLL; simucli runs programs (.exe)\n"; return 0; }
     if base < 0x10000 || base + size_image > x86_gsize / 2 {
-        jerr << "simucli: the image of " << path << " is at 0x" << tohex(base) << " (" << size_image << " bytes): simucli loads programs whose base is below 0x" << tohex(x86_gsize / 2) << " (a program of jexcmp has 0x400000); relocation is not done yet\n";
+        jerr << host_prefix() << "the image of " << path << " is at 0x" << tohex(base) << " (" << size_image << " bytes): simucli loads programs whose base is below 0x" << tohex(x86_gsize / 2) << " (a program of jexcmp has 0x400000); relocation is not done yet\n";
         return 0;
     }
     i64 hn = size_headers;
@@ -96,7 +96,7 @@ i64 win_load(String path, String f) {
         i64 va = win_u32(f, s + 12);
         i64 rawsize = win_u32(f, s + 16);
         i64 raw = win_u32(f, s + 20);
-        if raw + rawsize > f.len { jerr << "simucli: a section of " << path << " is cut off\n"; return 0; }
+        if raw + rawsize > f.len { jerr << host_prefix() << "a section of " << path << " is cut off\n"; return 0; }
         for k = 0 < rawsize; k++ { x86_gm[base + va + k] = f[raw + k]; }
     }
     // the import table: every function gets a hook; the slot of the import address table (IAT) holds its address
@@ -430,7 +430,7 @@ void win_call() {
         return;
     }
     if !win_same(dll, "kernel32.dll") {
-        jerr << "simucli: the program calls " << name << " (a function of " << dll << "): only kernel32 is provided\n";
+        jerr << host_prefix() << "the program calls " << name << " (a function of " << dll << "): only kernel32 is provided\n";
         x86_running = 0; x86_exit_code = 127; return;
     }
     bool f_exit = win_same(fn, "ExitProcess");
@@ -568,7 +568,7 @@ void win_call() {
     }
     else if win_same(fn, "DeleteFileW") { ret = 0; if Fs::remove(win_wpath(a1)).is_ok() { ret = 1; } }
     else {
-        jerr << "simucli: the program calls " << name << ": not provided yet (simucli answers ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
+        jerr << host_prefix() << "the program calls " << name << ": not provided yet (simucli answers ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
         x86_running = 0; x86_exit_code = 127; return;
     }
     x86_r[0] = ret;
