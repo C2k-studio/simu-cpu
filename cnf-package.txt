@@ -1,0 +1,2 @@
+# What cnf (the tool installer of cnf-pkg) needs to take the tools of this repository from its releases: NAME TAG  (TAG holds {V} for the version)
+simucli v{V}
