@@ -51,5 +51,8 @@ python3 tests/mk_boot3.py "$T/boot3.bin"
 # stage P4: protected mode (lgdt, cr0, far jump), 32-bit code, an IDT gate, INT 80h, iretd
 python3 tests/mk_boot4.py "$T/boot4.bin"
 [ "$("$S" pc "$T/boot4.bin" 2>&1)" = "OKPM" ] || fail "pc: the protected mode test does not show OKPM"
+# stage P5: long mode, 4 level paging (the high half), wrmsr, syscall / sysretq, a page fault with a 64-bit IDT gate and iretq
+python3 tests/mk_boot5.py "$T/boot5.bin"
+[ "$("$S" pc "$T/boot5.bin" 2>&1)" = "LMS!FW" ] || fail "pc: the long mode test does not show LMS!FW"
 echo "passed $ok, failed $bad"; [ $bad = 0 ]
 echo "simucli x86-64 tests: ok"

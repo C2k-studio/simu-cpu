@@ -29,6 +29,7 @@ no segments, no paging, no interrupts). Every stage below ends with a test in te
 
 * P3 started (2026-12-21): IVT + iret + cli/sti, PIC (IRQ0, mask, EOI), PIT channel 0 (1 tick = 4 instructions), generic in/out, serial 3F8, VGA text dump at the end (tests/mk_boot3.py). Missing: keyboard IRQ1 + PS/2, RTC/CMOS values, IRQ routing beyond IRQ0, slave PIC.
 * P4 started (2026-12-21): protected mode 32-bit: GDT descriptors (base, D/B bits), 32-bit ModRM+SIB, operand/address size from CS.D and 66/67, lgdt/lidt, mov crN, far jmp/call/ret, IDT gates, iretd, pushad/popad, PIC remap (ICW2) (tests/mk_boot4.py). Missing: limits and rights checks, rings and TSS, LDT, more 0F instructions, paging (P5).
+* P5 done (2026-12-21): long mode: CR3/CR4/EFER, 4 level page walk (4 KiB, 2 MiB, 1 GiB pages) with a TLB in x86.j (x86_xlate: every read and write of the 64-bit core goes through it when paging is on), #PF with CR2 and the error code, 64-bit IDT gates, iretq, syscall/sysretq, wrmsr/rdmsr, cpuid, rdtsc, lgdt/lidt in 64-bit; the ordinary instructions run in the existing 64-bit core (tests/mk_boot5.py; SIMUCLI_PCTRACE=1 prints each address). Missing: write-protect / user bits, NX, PCID, SSE reads that bypass the translation (47 direct accesses in x86.j), TSS and ring changes, 32-bit paging, APIC.
 
 ## Next
-P5 (long mode + paging), then P3 rest: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).
+P6 disk + ISO (El Torito), then P3 rest: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).

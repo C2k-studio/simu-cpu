@@ -24,12 +24,15 @@ i64 pc_ipm = 0xffff; i64 pc_spm = 0xffff;   // masks of the instruction pointer 
 i64 pc_pmask = 0xfffff;          // physical address mask (1 MiB in real mode: the A20 line is off)
 i64 pc_cr[5];
 i64 pc_gdt_base; i64 pc_gdt_lim; i64 pc_idt_base; i64 pc_idt_lim;
+i64 pc_lma; i64 pc_cs64;         // long mode is active, and the code segment is a 64 bit one
+i64 pc_efer; i64 pc_star; i64 pc_lstar; i64 pc_sfmask;
 i64 pc_asz;                      // 2 or 4: the address size of this instruction
 i64 pc_seg[6];                   // es cs ss ds fs gs: the selectors (real mode: the base is the selector times 16)
 i64 pc_mod; i64 pc_reg; i64 pc_rm; i64 pc_ea; i64 pc_easeg;
 i64 pc_osz;                      // 2, or 4 after the prefix 66
 i64 pc_segov;                    // the segment prefix of this instruction, -1 if none
 i64 pc_halted;
+i64 pc_trace;                    // SIMUCLI_PCTRACE=1: the address of each instruction on the standard error
 i64 pc_n;                        // instructions run
 
 i64 pc_lin(i64 s, i64 off) {
@@ -71,7 +74,7 @@ void pc_setseg(i64 i, i64 sel) {
     pc_seg[i] = sel;
     if pc_pe == 0 {
         pc_sb[i] = sel << 4;
-        if i == 1 { pc_cs32 = 0; pc_ipm = 0xffff; }
+        if i == 1 { pc_cs32 = 0; pc_cs64 = 0; pc_ipm = 0xffff; }
         if i == 2 { pc_ss32 = 0; pc_spm = 0xffff; }
         return;
     }
@@ -79,6 +82,7 @@ void pc_setseg(i64 i, i64 sel) {
     i64 lo = pc_rd(d, 4); i64 hi = pc_rd(d + 4, 4);
     pc_sb[i] = ((lo >> 16) & 0xffff) | ((hi & 255) << 16) | (hi & 0xff000000);
     i64 db = (hi >> 22) & 1;
+    if i == 1 { pc_cs64 = 0; if pc_lma == 1 && ((hi >> 21) & 1) == 1 { pc_cs64 = 1; } }
     if i == 1 { pc_cs32 = db; if db == 1 { pc_ipm = 0xffffffff; } else { pc_ipm = 0xffff; } }
     if i == 2 { pc_ss32 = db; if db == 1 { pc_spm = 0xffffffff; } else { pc_spm = 0xffff; } }
 }
@@ -311,7 +315,66 @@ void pc_group3(i64 size) {
     else { x86_setr(0, size, q & m, 0); x86_setr(2, size, rem & m, 0); }
 }
 
+// ---------- MSRs, control registers, CPUID
+i64 pc_msr_read(i64 n) {
+    if n == 0xc0000080 { return pc_efer; }
+    if n == 0xc0000081 { return pc_star; }
+    if n == 0xc0000082 { return pc_lstar; }
+    if n == 0xc0000084 { return pc_sfmask; }
+    if n == 0xc0000100 { return x86_fsbase; }
+    return 0;
+}
+void pc_msr_write(i64 n, i64 v) {
+    if n == 0xc0000080 { pc_efer = v & 0x901; }
+    else if n == 0xc0000081 { pc_star = v; }
+    else if n == 0xc0000082 { pc_lstar = v; }
+    else if n == 0xc0000084 { pc_sfmask = v; }
+    else if n == 0xc0000100 { x86_fsbase = v; }
+}
+void pc_cr_write(i64 idx, i64 v) {
+    idx = idx % 5;
+    if idx == 0 {
+        pc_cr[0] = v & 0xffffffff;
+        pc_pe = v & 1;
+        if pc_pe == 1 { pc_pmask = 0xffffffff; } else { pc_pmask = 0xfffff; }
+        if ((v >> 31) & 1) == 1 && (pc_efer & 0x100) != 0 && (pc_cr[4] & 0x20) != 0 {
+            pc_lma = 1; pc_efer = pc_efer | 0x400;
+            x86_pg = 1; x86_cr3 = pc_cr[3]; x86_tlb_flush();
+        } else if ((v >> 31) & 1) == 0 { pc_lma = 0; pc_cs64 = 0; pc_efer = pc_efer & ~0x400; x86_pg = 0; }
+        return;
+    }
+    pc_cr[idx] = v;
+    if idx == 3 { x86_cr3 = v; x86_tlb_flush(); }
+}
+void pc_cpuid() {
+    i64 leaf = x86_r[0] & 0xffffffff;
+    i64 a = 0; i64 b = 0; i64 c = 0; i64 d = 0;
+    if leaf == 0 { a = 1; b = 0x756d6953; d = 0x6f74616c; c = 0x63702d72; }          // "Simu" "lato" "r-pc"
+    else if leaf == 1 { a = 0x600; d = 0x6008171; }                                  // fpu tsc msr pae cx8 cmov sse sse2
+    else if leaf == 0x80000000 { a = 0x80000001; }
+    else if leaf == 0x80000001 { d = 0x20000800; }                                   // syscall, long mode
+    x86_r[0] = a; x86_r[3] = b; x86_r[1] = c; x86_r[2] = d;
+}
+
+void pc_deliver64(i64 vec, i64 err, bool has_err) {
+    i64 g = pc_idt_base + vec * 16;
+    i64 lo = x86_rd(g, 4); i64 hi = x86_rd(g + 4, 4); i64 up = x86_rd(g + 8, 4);
+    if (lo | hi | up) == 0 {
+        jerr << "simucli pc: no handler for vector " << tohex(vec) << " at rip=0x" << tohex(x86_rip) << " (a triple fault)\n";
+        pc_halted = 1; x86_exit_code = 1; return;
+    }
+    i64 typ = (hi >> 8) & 31;
+    i64 oldsp = x86_r[4];
+    x86_r[4] = oldsp & ~15;
+    x86_push(pc_seg[2]); x86_push(oldsp); x86_push(pc_flags()); x86_push(pc_seg[1]); x86_push(x86_rip);
+    if has_err { x86_push(err); }
+    if typ == 0x0e { pc_if = 0; }
+    pc_setseg(1, (lo >> 16) & 0xffff);
+    x86_rip = (lo & 0xffff) | (hi & 0xffff0000) | (up << 32);
+}
+
 void pc_deliver(i64 vec) {
+    if pc_lma == 1 { pc_deliver64(vec, 0, false); return; }
     if pc_pe == 0 {
         pc_push(pc_flags(), 2); pc_push(pc_seg[1], 2); pc_push(x86_rip, 2);
         pc_if = 0;
@@ -532,11 +595,12 @@ void pc_step() {
         else if o2 == 0x20 || o2 == 0x22 {                           // mov r, crN / mov crN, r
             pc_modrm();
             if o2 == 0x20 { x86_r[pc_rm] = pc_cr[pc_reg % 5]; }
-            else {
-                pc_cr[pc_reg % 5] = x86_r[pc_rm] & 0xffffffff;
-                if pc_reg == 0 { pc_pe = pc_cr[0] & 1; if pc_pe == 1 { pc_pmask = 0xffffffff; } else { pc_pmask = 0xfffff; } }
-            }
+            else { pc_cr_write(pc_reg, x86_r[pc_rm] & 0xffffffff); }
         }
+        else if o2 == 0x30 { pc_msr_write(x86_r[1] & 0xffffffff, ((x86_r[2] & 0xffffffff) << 32) | (x86_r[0] & 0xffffffff)); }
+        else if o2 == 0x32 { i64 v = pc_msr_read(x86_r[1] & 0xffffffff); x86_r[0] = v & 0xffffffff; x86_r[2] = x86_shr(v, 32); }
+        else if o2 == 0x31 { x86_r[0] = pc_n & 0xffffffff; x86_r[2] = x86_shr(pc_n, 32); }
+        else if o2 == 0xa2 { pc_cpuid(); }
         else { pc_bad(0x0f00 | o2); x86_rip = start; }
     }
     else { pc_bad(op); x86_rip = start; }
@@ -563,6 +627,85 @@ void pc_vga_dump() {
     }
 }
 
+// ---------- long mode: the 64-bit core of x86.j runs the ordinary instructions; the system instructions are done here
+i64 pc_f8() { i64 v = x86_rd8(x86_rip); x86_rip = x86_rip + 1; return v; }
+
+void pc_step64() {
+    i64 p = x86_rip;
+    i64 n = 0; i64 b = x86_rd8(p); i64 rexw = 0; i64 rexb = 0;
+    bool more = true;
+    while more && n < 8 {
+        if b == 0x66 || b == 0x67 || b == 0xf2 || b == 0xf3 || b == 0xf0 || b == 0x26 || b == 0x2e || b == 0x36 || b == 0x3e || b == 0x64 || b == 0x65 { n += 1; b = x86_rd8(p + n); }
+        else { more = false; }
+    }
+    i64 rex = 0;
+    if (b & 0xf0) == 0x40 { rex = b; rexw = (b >> 3) & 1; n += 1; b = x86_rd8(p + n); }
+    i64 op2 = 0;
+    bool sys = false;
+    if b == 0x0f {
+        op2 = x86_rd8(p + n + 1);
+        if op2 == 0x01 || op2 == 0x05 || op2 == 0x07 || op2 == 0x20 || op2 == 0x22 || op2 == 0x30 || op2 == 0x31 || op2 == 0x32 || op2 == 0xa2 || op2 == 0x09 || op2 == 0x08 { sys = true; }
+    } else if b == 0xf4 || b == 0xfa || b == 0xfb || b == 0xcd || b == 0xcc || b == 0xcf || (b >= 0xe4 && b <= 0xe7) || (b >= 0xec && b <= 0xef) { sys = true; }
+    if x86_pf_flag == 0 && !sys {
+        x86_step();
+    } else if x86_pf_flag == 0 {
+        x86_rip_start = p;
+        x86_rexw = rexw; x86_rexr = (rex >> 2) & 1; x86_rexx = (rex >> 1) & 1; x86_rexb = rex & 1; x86_seg = 0;
+        if b == 0xf4 { x86_rip = p + n + 1; if pc_if == 1 { pc_hlt = 1; } else { pc_halted = 1; } }
+        else if b == 0xfa { x86_rip = p + n + 1; pc_if = 0; }
+        else if b == 0xfb { x86_rip = p + n + 1; pc_if = 1; }
+        else if b == 0xcd { i64 v = x86_rd8(p + n + 1); x86_rip = p + n + 2; pc_deliver64(v, 0, false); }
+        else if b == 0xcc { x86_rip = p + n + 1; pc_deliver64(3, 0, false); }
+        else if b == 0xcf {
+            i64 nr = x86_pop(); i64 ncs = x86_pop(); i64 nf = x86_pop(); i64 nsp = x86_pop(); i64 nss = x86_pop();
+            x86_rip = nr; pc_setseg(1, ncs); pc_setflags(nf); x86_r[4] = nsp; pc_setseg(2, nss);
+        }
+        else if b >= 0xe4 && b <= 0xef {
+            i64 port = x86_r[2] & 0xffff; i64 len = n + 1;
+            if b < 0xe8 { port = x86_rd8(p + n + 1); len = n + 2; }
+            x86_rip = p + len;
+            if b == 0xe4 || b == 0xe5 || b == 0xec || b == 0xed { x86_r[0] = (x86_r[0] & ~255) | pc_in(port); } else { pc_out(port, x86_r[0] & 255); }
+        }
+        else if op2 == 0x05 {                                           // syscall
+            x86_r[1] = p + n + 2; x86_r[11] = pc_flags();
+            pc_setflags(pc_flags() & ~pc_sfmask);
+            pc_setseg(1, (x86_shr(pc_star, 32)) & 0xfffc); pc_setseg(2, ((x86_shr(pc_star, 32)) + 8) & 0xfffc);
+            x86_rip = pc_lstar;
+        }
+        else if op2 == 0x07 {                                           // sysret
+            i64 base = x86_shr(pc_star, 48) & 0xffff;
+            x86_rip = x86_r[1]; pc_setflags(x86_r[11] | 2);
+            if rexw == 1 { pc_setseg(1, (base + 16) | 3); } else { pc_setseg(1, base | 3); }
+            pc_setseg(2, (base + 8) | 3);
+        }
+        else if op2 == 0x30 { x86_rip = p + n + 2; pc_msr_write(x86_r[1] & 0xffffffff, ((x86_r[2] & 0xffffffff) << 32) | (x86_r[0] & 0xffffffff)); }
+        else if op2 == 0x32 { x86_rip = p + n + 2; i64 v = pc_msr_read(x86_r[1] & 0xffffffff); x86_r[0] = v & 0xffffffff; x86_r[2] = x86_shr(v, 32); }
+        else if op2 == 0x31 { x86_rip = p + n + 2; x86_r[0] = pc_n & 0xffffffff; x86_r[2] = x86_shr(pc_n, 32); }
+        else if op2 == 0xa2 { x86_rip = p + n + 2; pc_cpuid(); }
+        else if op2 == 0x09 || op2 == 0x08 { x86_rip = p + n + 2; }
+        else if op2 == 0x20 || op2 == 0x22 {
+            x86_pc = p + n + 2; x86_modrm(0); x86_rip = x86_pc;
+            if op2 == 0x20 { if x86_mdreg == 2 { x86_r[x86_mdrm] = x86_cr2; } else { x86_r[x86_mdrm] = pc_cr[x86_mdreg % 5]; } }
+            else { pc_cr_write(x86_mdreg, x86_r[x86_mdrm]); }
+        }
+        else if op2 == 0x01 {
+            x86_pc = p + n + 2; x86_modrm(0); x86_rip = x86_pc;
+            if x86_ismem == 1 && (x86_mdreg == 2 || x86_mdreg == 3) {
+                i64 lim = x86_rd(x86_ea, 2); i64 bs = x86_rd(x86_ea + 2, 8);
+                if x86_mdreg == 2 { pc_gdt_lim = lim; pc_gdt_base = bs; } else { pc_idt_lim = lim; pc_idt_base = bs; }
+            } else if x86_ismem == 1 && x86_mdreg == 7 { x86_tlb_flush(); }
+            else { jerr << "simucli pc: 0F 01 /" << tohex(x86_mdreg) << " is not implemented\n"; pc_halted = 1; x86_exit_code = 1; }
+        }
+    }
+    if x86_pf_flag == 1 {                                               // a page fault: the instruction is given up and #PF (vector 14) comes
+        x86_pf_flag = 0; pc_cr[2] = x86_cr2;
+        x86_rip = p;
+        pc_deliver64(14, x86_pf_err, true);
+    }
+    if x86_running == 0 { pc_halted = 1; if x86_exit_code == 0 { x86_exit_code = 1; } }
+    pc_n += 1;
+}
+
 // load a boot sector (512 bytes, the signature 55 AA) at 0000:7C00 and run it: 0 normal end, 1 a fault, 2 the limit
 i64 pc_boot(String path, i64 limit) {
     x86_gsize = 1 << 26;                                            // 64 MiB of RAM (only what is touched takes memory)
@@ -585,14 +728,17 @@ i64 pc_boot(String path, i64 limit) {
     x86_rip = 0x7c00;
     x86_g_min = 1 << 63;
     x86_exit_code = 0; pc_halted = 0; pc_n = 0;
+    x86_running = 1; x86_pg = 0; x86_pf_flag = 0; pc_lma = 0; pc_cs64 = 0; pc_efer = 0;
+    switch Env::get("SIMUCLI_PCTRACE") { Option::Some(v): { if v.len > 0 { pc_trace = 1; } } Option::None: { } }
     pc_if = 0; pc_hlt = 0; pc_imr = 0; pc_isr = 0; pc_irq0 = 0; pc_pit_on = 0; pc_printed = 0;
     while pc_halted == 0 {
         if limit > 0 && pc_n >= limit { return 2; }
+        if pc_trace == 1 { jerr << "pc " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << " cs64=" << tohex(pc_cs64) << "\n"; }
         pc_tick();
         if pc_hlt == 1 {
             if pc_pit_on == 1 && pc_if == 1 { if pc_pit_next > pc_n { pc_n = pc_pit_next; } }    // sleep until the next tick
             else { pc_halted = 1; }
-        } else { pc_step(); }
+        } else if pc_cs64 == 1 { pc_step64(); } else { pc_step(); }
     }
     pc_vga_dump();
     return x86_exit_code;

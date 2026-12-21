@@ -53,18 +53,51 @@ i64 x86_shr(i64 x, i64 n) {
     return (x >> n) & ((1 << (64 - n)) - 1);
 }
 
+// ---------- paging (simucli pc, long mode): a 4 level page walk with a small TLB; a missing page sets x86_pf_flag and the caller gives up the access
+i64 x86_pg;                         // 1: the addresses of the guest are virtual
+i64 x86_cr3; i64 x86_cr2; i64 x86_pf_flag; i64 x86_pf_err;
+i64 x86_tlbv[256]; i64 x86_tlbp[256];
+void x86_tlb_flush() { for i in 0..256 { x86_tlbv[i] = 0; } }
+i64 x86_xlate(i64 a, i64 wr) {
+    i64 vpn = (a >> 12) & 0xfffffffff;
+    i64 slot = vpn & 255;
+    if x86_tlbv[slot] == vpn + 1 { return x86_tlbp[slot] | (a & 4095); }
+    i64 e = x86_cr3 & 0x000ffffffffff000;
+    i64 lvl = 3; i64 span = 4096; i64 base = 0;
+    bool done = false;
+    while !done {
+        i64 pa = e + ((a >> (12 + 9 * lvl)) & 511) * 8;
+        if pa < 0 || pa + 8 > x86_gsize { x86_pf_flag = 1; x86_cr2 = a; x86_pf_err = wr * 2; return -1; }
+        i64^ pp = (i64^)@x86_gm[pa];
+        i64 ent = pp[0];
+        if (ent & 1) == 0 { x86_pf_flag = 1; x86_cr2 = a; x86_pf_err = wr * 2; return -1; }
+        if lvl == 0 { base = ent & 0x000ffffffffff000; done = true; }
+        else if lvl <= 2 && (ent & 128) != 0 { span = 1 << (12 + 9 * lvl); base = ent & 0x000fffffffffffff & ~(span - 1); done = true; }
+        else { e = ent & 0x000ffffffffff000; lvl -= 1; }
+    }
+    i64 phys = base + (a & (span - 1));
+    x86_tlbv[slot] = vpn + 1; x86_tlbp[slot] = phys & ~4095;
+    return phys;
+}
+
 // ---------- memory
 i64 x86_rd8(i64 a) {
+    if x86_pg == 1 { a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; } }
     if a < 0 || a >= x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     return x86_gm[a] & 255;
 }
 
 void x86_wr8(i64 a, i64 v) {
+    if x86_pg == 1 { a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; } }
     if a < 0 || a >= x86_gsize { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
     x86_gm[a] = (char)(v & 255);
 }
 
 i64 x86_rd(i64 a, i64 sz) {
+    if x86_pg == 1 {
+        if (a & 4095) + sz > 4096 { i64 v = 0; i64 i = sz - 1; while i >= 0 { v = (v << 8) | x86_rd8(a + i); i -= 1; } return v; }
+        a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; }
+    }
     if a < 0 || a + sz > x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; return p[0]; }                          // the host is little endian like x86: one load (speed 2026-12-20)
     if sz == 4 { int^ q = (int^)@x86_gm[a]; return q[0] & 4294967295; }
@@ -75,6 +108,10 @@ i64 x86_rd(i64 a, i64 sz) {
 }
 
 void x86_wr(i64 a, i64 sz, i64 v) {
+    if x86_pg == 1 {
+        if (a & 4095) + sz > 4096 { for i in 0..sz { x86_wr8(a + i, v & 255); v = v >> 8; } return; }
+        a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; }
+    }
     if a < 0 || a + sz > x86_gsize { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; p[0] = v; return; }
     if sz == 4 { int^ q = (int^)@x86_gm[a]; q[0] = (int)(v & 4294967295); return; }
@@ -182,6 +219,7 @@ i64 x86_mdmod; i64 x86_mdreg; i64 x86_mdrm; i64 x86_ea; i64 x86_ismem;
 
 i64 x86_fetch8() {
     i64 a = x86_pc;
+    if x86_pg == 1 { x86_pc = a + 1; return x86_rd8(a); }
     if a < 0 || a >= x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     x86_pc = a + 1;
     return x86_gm[a] & 255;
