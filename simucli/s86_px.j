@@ -28,6 +28,7 @@ bool px_windows() { return x86_os_on == 1; }
 void px_one() {
     if x86_os_on == 1 && x86_rip >= x86_os_hook && x86_rip < x86_os_hook + 4096 { x86_os^.call(); } else { x86_step(); }
     x86_icount += 1;
+    if xt_n > 1 { x86_thr_tick(); }
 }
 
 bool px_has_break(i64 a) {

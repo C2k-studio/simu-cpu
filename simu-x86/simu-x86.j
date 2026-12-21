@@ -457,10 +457,158 @@ i64 x86_exec(i64 pathp, i64 argv) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------------- THREADS
+// A thread of a Linux program (clone with CLONE_THREAD, futex, exit of one thread) runs on this one core: ONE thread runs at a time, the others wait their turn. The core changes
+// thread when the one that runs waits (a futex, a sleep, a yield, its end) and every 16384 instructions (a spin lock must let the thread that holds the lock go on).
+// The order is fixed (round robin), so a run gives the same answer every time. A thread is a slot of these tables; a program that never calls clone does not touch them.
+i64 xt_n;                    // the threads that are alive (0: none was made: the program is one thread)
+i64 xt_cur;                  // the slot of the thread that runs
+i64 xt_regs[1024];           // 64 slots x 16 registers
+i64 xt_xl[1024];
+i64 xt_xh[1024];
+i64 xt_rip[64];              // where the thread goes on
+i64 xt_fs[64];
+i64 xt_fl[448];              // the flags: cf zf sf of pf af df
+i64 xt_state[64];            // 0 free, 1 ready, 2 waits on a futex, 3 sleeps, 4 ended
+i64 xt_addr[64];             // the futex word that it waits on
+i64 xt_until[64];            // the time (ms) when a sleep or a futex time out ends; 0: none
+i64 xt_clear[64];            // the address that is cleared (and woken) when the thread ends (CLONE_CHILD_CLEARTID)
+i64 xt_tid[64];
+i64 xt_next_tid;
+i64 xt_switched;             // 1 when a system call changed the thread: the registers are those of the new thread and the result of the call is already in them
+
+void x86_thr_save(i64 i, i64 rip) {
+    for k in 0..16 { xt_regs[i * 16 + k] = x86_r[k]; xt_xl[i * 16 + k] = x86_xl[k]; xt_xh[i * 16 + k] = x86_xh[k]; }
+    xt_rip[i] = rip; xt_fs[i] = x86_fsbase;
+    xt_fl[i * 7] = x86_cf; xt_fl[i * 7 + 1] = x86_zf; xt_fl[i * 7 + 2] = x86_sf; xt_fl[i * 7 + 3] = x86_of; xt_fl[i * 7 + 4] = x86_pf; xt_fl[i * 7 + 5] = x86_af; xt_fl[i * 7 + 6] = x86_df;
+}
+
+void x86_thr_load(i64 i) {
+    for k in 0..16 { x86_r[k] = xt_regs[i * 16 + k]; x86_xl[k] = xt_xl[i * 16 + k]; x86_xh[k] = xt_xh[i * 16 + k]; }
+    x86_rip = xt_rip[i]; x86_pc = xt_rip[i]; x86_fsbase = xt_fs[i];
+    x86_cf = xt_fl[i * 7]; x86_zf = xt_fl[i * 7 + 1]; x86_sf = xt_fl[i * 7 + 2]; x86_of = xt_fl[i * 7 + 3]; x86_pf = xt_fl[i * 7 + 4]; x86_af = xt_fl[i * 7 + 5]; x86_df = xt_fl[i * 7 + 6];
+    xt_cur = i;
+}
+
+// the next thread that can run (round robin after the one that runs); a sleeper or a futex wait whose time is over becomes ready; -1: every thread waits
+i64 x86_thr_pick() {
+    while true {
+        i64 now = Time::now_ms();
+        i64 first = 0 - 1;
+        i64 soonest = 0;
+        for d in 1..65 {
+            i64 i = (xt_cur + d) % 64;
+            i64 st = xt_state[i];
+            if st == 2 || st == 3 {
+                if xt_until[i] > 0 && xt_until[i] <= now {
+                    xt_regs[i * 16] = 0;
+                    if st == 2 { xt_regs[i * 16] = 0 - 110; }                           // the time out of a futex: ETIMEDOUT
+                    xt_state[i] = 1; xt_until[i] = 0; st = 1;
+                }
+            }
+            if st == 1 && first < 0 { first = i; }
+            if (st == 2 || st == 3) && xt_until[i] > 0 && (soonest == 0 || xt_until[i] < soonest) { soonest = xt_until[i]; }
+        }
+        if first >= 0 { return first; }
+        if soonest == 0 { return 0 - 1; }                                              // all wait and nothing will wake them
+        Time::sleep_ms(soonest - now + 1);
+    }
+    return 0 - 1;
+}
+
+void x86_thr_deadlock() {
+    jerr << host_prefix() << "every thread waits (a deadlock): the program is stopped\n";
+    x86_running = 0;
+    x86_exit_code = 134;
+}
+
+// the thread that runs stops here (it waits, sleeps, yields): its result `ret` is kept for when it goes on, and the next thread is put in the registers
+void x86_thr_switch_out(i64 ret) {
+    i64 me = xt_cur;
+    x86_r[0] = ret; x86_r[1] = x86_pc; x86_r[11] = (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 0x202;
+    x86_thr_save(me, x86_pc);
+    i64 nx = x86_thr_pick();
+    if nx < 0 { x86_thr_deadlock(); return; }
+    if nx != me { x86_thr_load(nx); xt_switched = 1; return; }
+    x86_thr_load(me);                                                                 // nobody else can run: this thread goes on with the result
+    xt_switched = 1;
+}
+
+// a change of thread between two instructions (the time of this thread is over)
+void x86_thr_tick() {
+    if (x86_icount & 16383) != 0 { return; }
+    i64 me = xt_cur;
+    i64 nx = x86_thr_pick();
+    if nx < 0 || nx == me { return; }
+    x86_thr_save(me, x86_rip);
+    x86_thr_load(nx);
+}
+
+// clone with CLONE_THREAD: a new thread with the registers of this one, rax = 0 and the stack that was given; its number is the result for the caller
+i64 x86_thr_clone(i64 flags, i64 stack, i64 ptid, i64 ctid, i64 tls) {
+    if xt_n == 0 {                                                                    // the first clone: the program that ran so far is the thread 0
+        for k in 0..64 { xt_state[k] = 0; }
+        xt_state[0] = 1; xt_n = 1; xt_cur = 0; xt_tid[0] = Sys::getpid(); xt_next_tid = xt_tid[0] + 1; xt_clear[0] = 0;
+    }
+    i64 slot = 0 - 1;
+    for k in 1..64 { if slot < 0 && (xt_state[k] == 0 || xt_state[k] == 4) { slot = k; } }
+    if slot < 0 { return -11; }                                                       // EAGAIN: no room for another thread
+    for k in 0..16 { xt_regs[slot * 16 + k] = x86_r[k]; xt_xl[slot * 16 + k] = x86_xl[k]; xt_xh[slot * 16 + k] = x86_xh[k]; }
+    xt_regs[slot * 16] = 0;
+    if stack != 0 { xt_regs[slot * 16 + 4] = stack; }
+    xt_regs[slot * 16 + 1] = x86_pc;
+    xt_rip[slot] = x86_pc; xt_fs[slot] = x86_fsbase;
+    if (flags & 0x80000) != 0 { xt_fs[slot] = tls; }                                  // CLONE_SETTLS
+    xt_fl[slot * 7] = x86_cf; xt_fl[slot * 7 + 1] = x86_zf; xt_fl[slot * 7 + 2] = x86_sf; xt_fl[slot * 7 + 3] = x86_of; xt_fl[slot * 7 + 4] = x86_pf; xt_fl[slot * 7 + 5] = x86_af; xt_fl[slot * 7 + 6] = x86_df;
+    xt_state[slot] = 1; xt_until[slot] = 0; xt_addr[slot] = 0; xt_clear[slot] = 0;
+    i64 tid = xt_next_tid; xt_next_tid += 1;
+    xt_tid[slot] = tid;
+    if (flags & 0x100000) != 0 && ptid > 0 && ptid + 4 <= x86_gsize { x86_wr(ptid, 4, tid); }            // CLONE_PARENT_SETTID
+    if (flags & 0x1000000) != 0 && ctid > 0 && ctid + 4 <= x86_gsize { x86_wr(ctid, 4, tid); }          // CLONE_CHILD_SETTID
+    if (flags & 0x200000) != 0 { xt_clear[slot] = ctid; }                                                // CLONE_CHILD_CLEARTID
+    xt_n += 1;
+    return tid;
+}
+
+// wake up to n waiters of the futex word at addr; the number woken
+i64 x86_thr_wake(i64 addr, i64 n) {
+    i64 woken = 0;
+    for k in 0..64 {
+        if woken < n && xt_state[k] == 2 && xt_addr[k] == addr { xt_state[k] = 1; xt_until[k] = 0; xt_regs[k * 16] = 0; woken += 1; }
+    }
+    return woken;
+}
+
+// the thread that runs ends (exit, not exit_group): its id word is cleared and woken, and another thread goes on
+void x86_thr_exit() {
+    i64 me = xt_cur;
+    xt_state[me] = 4; xt_n -= 1;
+    if xt_clear[me] > 0 && xt_clear[me] + 4 <= x86_gsize { x86_wr(xt_clear[me], 4, 0); x86_thr_wake(xt_clear[me], 1000); }
+    i64 nx = x86_thr_pick();
+    if nx < 0 { x86_thr_deadlock(); return; }
+    x86_thr_load(nx);
+    xt_switched = 1;
+}
+
+// the system call futex(addr, op, value, time out)
+i64 x86_thr_futex(i64 addr, i64 op, i64 val, i64 timeout) {
+    i64 o = op & 127;
+    if o == 1 || o == 10 { return x86_thr_wake(addr, val); }                          // wake, wake with a mask
+    if o != 0 && o != 9 { return 0; }                                                 // requeue and the others: nothing to do on one core
+    if addr <= 0 || addr + 4 > x86_gsize { return -14; }
+    if (x86_rd(addr, 4) & 0xffffffff) != (val & 0xffffffff) { return -11; }           // the word changed already: EAGAIN
+    if xt_n <= 1 { return 0; }                                                        // no other thread can wake it: a spurious wake up lets the program look again
+    xt_state[xt_cur] = 2; xt_addr[xt_cur] = addr; xt_until[xt_cur] = 0;
+    if timeout > 0 && timeout + 16 <= x86_gsize { xt_until[xt_cur] = Time::now_ms() + x86_rd(timeout, 8) * 1000 + x86_rd(timeout + 8, 8) / 1000000 + 1; }
+    x86_thr_switch_out(0);
+    return 0;
+}
+
 i64 x86_do_syscall() {
     i64 nr = x86_r[0];
     i64 a1 = x86_r[7]; i64 a2 = x86_r[6]; i64 a3 = x86_r[2]; i64 a4 = x86_r[10];
-    if nr == 24 { return 0; }                                 // sched_yield: nothing else runs on this machine
+    if nr == 24 { if xt_n > 1 { x86_thr_switch_out(0); } return 0; }                              // sched_yield: the next thread; with one thread nothing else runs
+    if nr == 186 { if xt_n > 0 { return xt_tid[xt_cur]; } return Sys::getpid(); }                  // gettid
     if nr == 82 || nr == 264 {                                // rename, renameat
         i64 op1 = a1; i64 np1 = a2; i64 od = 0 - 100; i64 nd = 0 - 100;
         if nr == 264 { od = a1; op1 = a2; nd = a3; np1 = a4; }
@@ -509,6 +657,7 @@ i64 x86_do_syscall() {
         }
         return total;
     }
+    if nr == 60 && xt_n > 1 { x86_thr_exit(); return 0; }                                          // one thread ends, the others go on
     if nr == 60 || nr == 231 { x86_running = 0; x86_exit_code = a1 & 255; return 0; }
     if nr == 12 {                                             // brk
         if a1 == 0 { return x86_brk_cur; }
@@ -538,7 +687,7 @@ i64 x86_do_syscall() {
     if nr == 39 || nr == 186 { return Sys::getpid(); }         // getpid, gettid
     // processes: a child of the program is a child of simucli itself (the system copies the memory of both)
     if nr == 56 || nr == 57 || nr == 58 {                      // clone, fork, vfork
-        if nr == 56 && (a1 & 0x10000) != 0 { return -38; }     // a thread: not here yet
+        if nr == 56 && (a1 & 0x10000) != 0 { return x86_thr_clone(a1, a2, a3, a4, x86_r[8]); }     // a thread of this program
         i64 child = Sys::fork();
         if child == 0 && nr == 56 && a2 != 0 { x86_r[4] = a2; }
         return child;
@@ -580,9 +729,13 @@ i64 x86_do_syscall() {
         x86_wr8(a1 + 4 * 65 + m.len, 0);
         return 0;
     }
-    if nr == 16 { return -25; }                               // ioctl: not a terminal
+    if nr == 16 {                                             // ioctl: the requests about a terminal (and a pty) are the ones of this machine: the layout of their data is the same on x86-64 and on ARM64
+        bool tty_req = a2 == 0x5401 || a2 == 0x5402 || a2 == 0x5403 || a2 == 0x5404 || a2 == 0x540f || a2 == 0x5410 || a2 == 0x5413 || a2 == 0x5414 || a2 == 0x541b || a2 == 0x80045430 || a2 == 0x40045431;
+        if tty_req && a3 > 0 && a3 + 64 <= x86_gsize { return Sys::ioctl(a1, a2, (void^)(x86_gm + a3)); }
+        return -25;                                           // any other request: not a terminal
+    }
     if nr == 218 || nr == 273 || nr == 334 || nr == 302 { return -38; }
-    if nr == 202 { return 0; }                                // futex: one thread
+    if nr == 202 { if xt_n > 0 { return x86_thr_futex(a1, a2, a3, a4); } return 0; }          // futex: with threads a real wait; one thread: nothing to wait for
     if nr == 318 {                                            // getrandom
         for i in 0..a2 { x86_wr8(a1 + i, (i * 37 + 11) & 255); }
         return a2;
@@ -604,6 +757,22 @@ i64 x86_do_syscall() {
     if nr == 3 { if a1 <= 2 { return 0; } return Sys::close(a1); }          // close (the three standard ones stay open)
     if nr == 8 { return Sys::call(SYS_LSEEK, a1, a2, a3, 0, 0, 0); }                                  // lseek
     if nr == 17 { if a2 <= 0 || a2 + a3 > x86_gsize { return -14; } return Sys::read_at(a1, (x86_gm + a2), a3, a4); }   // pread64
+    if nr == 18 { if a2 <= 0 || a2 + a3 > x86_gsize { return -14; } return Sys::write_at(a1, (x86_gm + a2), a3, a4); }   // pwrite64
+    if nr == 265 || nr == 266 {                                                                  // linkat(olddirfd, old, newdirfd, new, flags), symlinkat(target, newdirfd, linkpath)
+        i64 first = a2; i64 second = a4;
+        if nr == 266 { first = a1; second = a3; }
+        if first <= 0 || first >= x86_gsize || second <= 0 || second >= x86_gsize { return -14; }
+        String keep2 = "";
+        i64 hp3 = x86_hpath(first);
+        keep2.append((char^)hp3);                                  // the first host path is kept: x86_hpath uses one buffer
+        i64 hp4 = x86_hpath(second);
+        if nr == 265 { return Sys::link(keep2.c(), (char^)hp4); }
+        return Sys::symlink(keep2.c(), (char^)hp4);
+    }
+    if nr == 137 {                                                                               // statfs(path, buffer): the free space (the layout of the buffer is the same on both machines)
+        if a1 <= 0 || a1 >= x86_gsize || a2 <= 0 || a2 + 120 > x86_gsize { return -14; }
+        return Sys::disk_info((char^)x86_hpath(a1), (void^)(x86_gm + a2));
+    }
     if nr == 217 {                                                                               // getdents64 (the number 61 of ARM64)
         if a2 <= 0 || a3 < 0 || a2 + a3 > x86_gsize { return -14; }
         return Sys::getdents(a1, (x86_gm + a2), a3);
@@ -681,10 +850,85 @@ i64 x86_do_syscall() {
     }
     if nr == 35 || nr == 230 {                                                                   // nanosleep, clock_nanosleep: sleep (the request is at a1 or a3)
         i64 rq = a1; if nr == 230 { rq = a3; }
-        if rq > 0 && rq + 16 <= x86_gsize { i64 sec = x86_rd(rq, 8); i64 ns = x86_rd(rq + 8, 8); Time::sleep_ms(sec * 1000 + ns / 1000000); }
+        if rq > 0 && rq + 16 <= x86_gsize {
+            i64 sec = x86_rd(rq, 8); i64 ns = x86_rd(rq + 8, 8);
+            i64 ms = sec * 1000 + ns / 1000000;
+            if xt_n > 1 && ms > 0 { xt_state[xt_cur] = 3; xt_until[xt_cur] = Time::now_ms() + ms; x86_thr_switch_out(0); return 0; }    // with threads: the others run meanwhile
+            Time::sleep_ms(ms);
+        }
         return 0;
     }
     if nr == 131 || nr == 100132 { return 0; }                                                  // sigaltstack: there are no signals here, nothing to do
+    // ---- the network: the sockets of this machine (the descriptor is the same number inside); the addresses and the lengths are in the memory of the guest, which is the memory of the
+    // host (the layout of a sockaddr_in and of a socklen_t is the same on x86-64 and on ARM64), so a pointer is handed on as it is
+    i64 a5 = x86_r[8]; i64 a6 = x86_r[9];
+    if nr == 41 {                                                                               // socket(domain, type, protocol): IPv4 stream and datagram
+        i64 kind = a2 & 15;
+        if a1 == 2 && kind == 1 { return Sys::socket_tcp(); }
+        if a1 == 2 && kind == 2 { return Sys::socket_udp(); }
+        return -97;                                                                             // EAFNOSUPPORT: no other kind here (yet)
+    }
+    if nr == 53 {                                                                               // socketpair(domain, type, protocol, fds)
+        if a4 <= 0 || a4 + 8 > x86_gsize { return -14; }
+        return Sys::socketpair((void^)(x86_gm + a4));
+    }
+    if nr == 49 || nr == 42 {                                                                   // bind, connect (fd, address, length)
+        if a2 <= 0 || a3 < 1 || a2 + a3 > x86_gsize { return -14; }
+        if nr == 49 { return Sys::bind(a1, (void^)(x86_gm + a2), a3); }
+        return Sys::connect(a1, (void^)(x86_gm + a2), a3);
+    }
+    if nr == 50 { return Sys::listen(a1, a2); }                                                 // listen
+    if nr == 43 || nr == 288 { return Sys::accept(a1); }                                        // accept, accept4 (the address of the other side is not written)
+    if nr == 48 { return Sys::shutdown(a1, a2); }                                               // shutdown
+    if nr == 44 {                                                                               // sendto(fd, buffer, length, flags, address, address length)
+        if a3 > 0 && (a2 <= 0 || a2 + a3 > x86_gsize) { return -14; }
+        void^ to = null;
+        if a5 > 0 && a5 + a6 <= x86_gsize { to = (void^)(x86_gm + a5); }
+        return Sys::sendto(a1, (void^)(x86_gm + a2), a3, a4, to, a6);
+    }
+    if nr == 45 {                                                                               // recvfrom(fd, buffer, length, flags, address, address length)
+        if a3 < 0 || a2 <= 0 || a2 + a3 > x86_gsize { return -14; }
+        void^ from = null;
+        void^ flen = null;
+        if a5 > 0 && a6 > 0 && a5 + 16 <= x86_gsize && a6 + 4 <= x86_gsize { from = (void^)(x86_gm + a5); flen = (void^)(x86_gm + a6); }
+        return Sys::recvfrom(a1, (void^)(x86_gm + a2), a3, a4, from, flen);
+    }
+    if nr == 51 || nr == 52 {                                                                   // getsockname, getpeername(fd, address, length pointer)
+        if a2 <= 0 || a3 <= 0 || a2 + 16 > x86_gsize || a3 + 4 > x86_gsize { return -14; }
+        if nr == 51 { return Sys::getsockname(a1, (void^)(x86_gm + a2), (i64^)(x86_gm + a3)); }
+        return -107;                                                                            // ENOTCONN: the address of the other side is not kept
+    }
+    if nr == 54 {                                                                               // setsockopt(fd, level, name, value, length)
+        if a4 <= 0 || a4 + a5 > x86_gsize { return -14; }
+        return Sys::setsockopt(a1, a2, a3, (void^)(x86_gm + a4), a5);
+    }
+    if nr == 55 {                                                                               // getsockopt(fd, level, name, value, length pointer)
+        if a4 <= 0 || a5 <= 0 || a4 + 4 > x86_gsize || a5 + 4 > x86_gsize { return -14; }
+        return Sys::getsockopt(a1, a2, a3, (void^)(x86_gm + a4), (void^)(x86_gm + a5));
+    }
+    if nr == 271 {                                                                              // ppoll(fds, count, time out, signals, size): like poll, every descriptor is ready
+        if a1 <= 0 || a2 < 0 || a2 > 64 || a1 + 8 * a2 > x86_gsize { return -14; }
+        for i = 0 < a2; i++ { x86_wr(a1 + 8 * i + 6, 2, x86_rd(a1 + 8 * i + 4, 2) & 5); }
+        return a2;
+    }
+    // ---- the machine itself
+    if nr == 204 {                                                                              // sched_getaffinity(pid, size, mask): one processor
+        if a3 <= 0 || a2 < 8 || a3 + a2 > x86_gsize { return -22; }
+        for i = 0 < a2; i++ { x86_wr8(a3 + i, 0); }
+        x86_wr8(a3, 1);
+        return 8;
+    }
+    if nr == 309 {                                                                              // getcpu(cpu, node, cache): processor 0, node 0
+        if a1 > 0 && a1 + 4 <= x86_gsize { x86_wr(a1, 4, 0); }
+        if a2 > 0 && a2 + 4 <= x86_gsize { x86_wr(a2, 4, 0); }
+        return 0;
+    }
+    if nr == 112 { return Sys::getpid(); }                                                      // setsid: the program is its own session leader
+    if nr == 80 {                                                                               // chdir(path)
+        if a1 <= 0 || a1 >= x86_gsize { return -14; }
+        i64 hc = x86_hpath(a1);
+        return Sys::chdir((char^)hc);
+    }
     jerr << host_prefix() << "the system call " << nr << " is not implemented (the program goes on with an error from it)\n";
     return -38;
 }
@@ -1542,7 +1786,12 @@ void x86_step() {
     else if op == 0x0f {
         i64 op2 = x86_fetch8();
         if x86_want_count == 1 { x86_ops[256 + op2] += 1; }
-        if op2 == 0x05 { x86_r[0] = x86_do_syscall(); x86_r[1] = x86_pc; x86_r[11] = (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 0x202; }
+        if op2 == 0x05 {
+            xt_switched = 0;
+            i64 srv = x86_do_syscall();
+            if xt_switched == 1 { xt_switched = 0; }                                         // the thread changed: the registers (and the result) are those of the new thread
+            else { x86_r[0] = srv; x86_r[1] = x86_pc; x86_r[11] = (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 0x202; }
+        }
         else if op2 == 0x0b { x86_fault("ud2"); }
         else if op2 == 0x1f || op2 == 0x1e || op2 == 0x18 { x86_modrm(0); }
         else if op2 >= 0x40 && op2 <= 0x4f { x86_modrm(0); i64 v = x86_rm_read(sz); if x86_cond(op2 & 15) { x86_setr(x86_mdreg, sz, v, x86_rex); } else if sz == 4 { x86_r[x86_mdreg] = x86_r[x86_mdreg] & 0xffffffff; } }
@@ -1854,6 +2103,7 @@ i64 x86_go() {
         if x86_trace == 1 { x86_trace_line(); }
         if x86_os_on == 1 && x86_rip >= x86_os_hook && x86_rip < x86_os_hook + 4096 { x86_os^.call(); } else { x86_step(); }
         x86_icount += 1;
+        if xt_n > 1 { x86_thr_tick(); }
         if x86_ilimit > 0 && x86_icount >= x86_ilimit { x86_running = 0; why = 2; }
     }
     Signal::restore(2);
