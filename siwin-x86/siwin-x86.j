@@ -49,6 +49,7 @@ void win_wr(i64 a, i64 sz, i64 v) {
     for i in 0..sz { wmem[a + i] = (char)(v & 255); v = v >> 8; }
 }
 
+i64 win_ws_err;                 // the last error of a WinSock call (WSAGetLastError)
 i64 win_on;                     // 1 when the program that runs is a Windows program
 String[] win_names;             // the imported functions, by number (the hook address of function k is win_hook() + 16 * k)
 
@@ -83,6 +84,12 @@ bool win_same(String a, String lit) {
 }
 
 // 1 when the bytes are a PE file of a 64-bit x86 program
+// true when the name is one of the two
+bool win_either(String fn, String x, String y) {
+    if win_same(fn, x) { return true; }
+    return win_same(fn, y);
+}
+
 bool win_is_pe64(String f) {
     if f.len < 0x100 || f[0] != 'M' || f[1] != 'Z' { return false; }
     i64 pe = win_u32(f, 0x3c);
@@ -473,6 +480,70 @@ void win_call() {
         wrip[0] = win_rd(sp, 8);
         wregs[4] = sp + 8;
         return;
+    }
+    if win_same(dll, "ws2_32.dll") {                                                    // WinSock: the sockets of this machine (a SOCKET is the number of the descriptor); IPv4, stream and datagram
+        i64 wr = 0;
+        bool known = true;
+        bool wst = false;
+        switch host_option("WSTRACE") { Option::Some(v): { if v.len > 0 { wst = true; } } Option::None: { } }
+        if win_same(fn, "WSAStartup") { if a2 > 0 && a2 + 408 <= wsize { for k in 0..408 { wmem[a2 + k] = 0; } win_wr(a2, 2, 0x0202); win_wr(a2 + 2, 2, 0x0202); } wr = 0; }
+        else if win_same(fn, "WSACleanup") { wr = 0; }
+        else if win_same(fn, "WSAGetLastError") { wr = win_ws_err; }
+        else if win_same(fn, "WSASetLastError") { win_ws_err = a1 & 0xffffffff; wr = 0; }
+        else if win_either(fn, "socket", "WSASocketW") {
+            wr = 0 - 1;
+            i64 kind = a2 & 0xffffffff;
+            if (a1 & 0xffffffff) == 2 && kind == 1 { wr = Sys::socket_tcp(); }
+            else if (a1 & 0xffffffff) == 2 && kind == 2 { wr = Sys::socket_udp(); }
+            if wr < 0 { win_ws_err = 10047; wr = 0 - 1; } else { win_fd[wr] = true; wr = wr + 0x100; }           // WSAEAFNOSUPPORT / the handle: 0x100 + the descriptor
+        }
+        else if win_same(fn, "closesocket") { i64 cfd = a1 - 0x100; if cfd > 2 && win_may(cfd) { Sys::close(cfd); win_fd[cfd] = false; } wr = 0; }
+        else if win_same(fn, "shutdown") { wr = Sys::shutdown(a1 - 0x100, a2 & 0xffffffff); if wr < 0 { wr = 0 - 1; } }
+        else if win_either(fn, "bind", "connect") {
+            wr = 0 - 1;
+            i64 alen = a3 & 0xffffffff;
+            if a2 > 0 && alen >= 8 && a2 + alen <= wsize {
+                i64 r = 0;
+                if win_same(fn, "bind") { r = Sys::bind(a1 - 0x100, (void^)(wmem + a2), alen); } else { r = Sys::connect(a1 - 0x100, (void^)(wmem + a2), alen); }
+                if r >= 0 { wr = 0; } else { win_ws_err = 10061; }                            // WSAECONNREFUSED (the usual answer of a connect that fails)
+            }
+        }
+        else if win_same(fn, "listen") { wr = Sys::listen(a1 - 0x100, a2 & 0xffffffff); if wr < 0 { wr = 0 - 1; } }
+        else if win_same(fn, "accept") { wr = Sys::accept(a1 - 0x100); if wr < 0 { wr = 0 - 1; } else { win_fd[wr] = true; wr = wr + 0x100; } }
+        else if win_either(fn, "send", "sendto") {
+            wr = 0 - 1;
+            i64 n = a3 & 0xffffffff;
+            if n == 0 || (a2 > 0 && a2 + n <= wsize) { wr = Sys::sendto(a1 - 0x100, (void^)(wmem + a2), n, 0, null, 0); if wr < 0 { wr = 0 - 1; } }
+        }
+        else if win_either(fn, "recv", "recvfrom") {
+            wr = 0 - 1;
+            i64 n = a3 & 0xffffffff;
+            if a2 > 0 && a2 + n <= wsize { wr = Sys::recvfrom(a1 - 0x100, (void^)(wmem + a2), n, 0, null, null); if wr < 0 { wr = 0 - 1; } }
+        }
+        else if win_same(fn, "getsockname") {
+            wr = 0 - 1;
+            i64 lp = a3;
+            if a2 > 0 && lp > 0 && a2 + 16 <= wsize && lp + 4 <= wsize {
+                char sab[16];                                                          // the answer goes to a buffer of this program first and is copied into the memory of the guest
+                i64 sal = 16;
+                wr = Sys::getsockname(a1 - 0x100, @sab, @sal);
+                if wr < 0 { wr = 0 - 1; } else { for k in 0..16 { wmem[a2 + k] = sab[k]; } win_wr(lp, 4, sal); wr = 0; }
+            }
+        }
+        else if win_either(fn, "setsockopt", "ioctlsocket") { wr = 0; }        // the numbers of the options are not the ones of this machine: nothing is changed
+        else if win_either(fn, "htons", "ntohs") { i64 v = a1 & 0xffff; wr = ((v & 255) << 8) | (v >> 8); }
+        else if win_either(fn, "htonl", "ntohl") { i64 v = a1 & 0xffffffff; wr = ((v & 255) << 24) | ((v & 0xff00) << 8) | ((v >> 8) & 0xff00) | ((v >> 24) & 255); }
+        else { known = false; }
+        if wst { jerr << host_prefix() << "ws2_32 " << fn << "(" << a1 << ", " << a2 << ", " << a3 << ") = " << wr << "\n"; }
+        bool wsa = win_either(fn, "connect", "bind");
+        if !wsa { wsa = win_same(fn, "getsockname"); }
+        if wst && wsa && a2 > 0 && a2 + 16 <= wsize { jerr << host_prefix() << "   address bytes:"; for k in 0..16 { jerr << " " << (wmem[a2 + k] & 255); } jerr << "\n"; }
+        if known {
+            wregs[0] = wr;
+            wrip[0] = win_rd(sp, 8);
+            wregs[4] = sp + 8;
+            return;
+        }
     }
     if !win_same(dll, "kernel32.dll") {
         jerr << host_prefix() << "the program calls " << name << " (a function of " << dll << "): only kernel32 is provided\n";
