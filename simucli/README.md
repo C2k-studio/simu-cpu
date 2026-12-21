@@ -143,4 +143,4 @@ In cmf: `cnf install simucli`. Anywhere on Linux ARM64 (a phone with Termux too)
 ```
 curl -fsSL https://raw.githubusercontent.com/C2k-studio/cnf-pkg/main/install.sh | sh -s -- simucli
 ```
-`wget -qO-` works in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.6.17`.
+`wget -qO-` works in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.6.18`.

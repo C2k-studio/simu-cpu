@@ -17,7 +17,7 @@ simugui/      the window front end (Windows now; Linux desktop planned)
 | simu-arm32 | **not built**. (Earlier texts said ARM32: that was a plan.) |
 | simu-x86 | x86-64 Linux programs (integer, SSE, SSE2; no AVX, x87), the PC to the boot loader of a CD; the Linux kernel of Alpine does not start yet |
 | siwin-x86 | a subset of the Windows API: console programs and a virtual window; real Windows not tried |
-| simucli | 0.6.17 released; the new prompt (22 commands like the QEMU monitor) and machine profiles are in the plan |
+| simucli | 0.6.18 released; the new prompt (22 commands like the QEMU monitor) and machine profiles are in the plan |
 | simugui | the Windows window app only |
 
 ## The rule: no mixing (owner 2026-12-21: "separate the cores, do not mix, in layers")
