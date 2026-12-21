@@ -1,0 +1,27 @@
+# PC boot: running an x86 PC image (ISO) in simucli (plan, 2026-12-21)
+
+Owner order 2026-12-21: boot a full PC from an ISO (e.g. alpine-virt x86_64), in parallel with the language work.
+CBF format stays open and is not touched here. Today x86.j runs user-mode x86-64 only (1783 lines; no system instructions,
+no segments, no paging, no interrupts). Every stage below ends with a test in tests/ and a commit.
+
+## Stages
+| Stage | What | Proof |
+|---|---|---|
+| P0 | Machine model: a `pc` board next to `virt` (RAM map, port I/O space, MMIO hole, device list); `simucli map` shows it | map test |
+| P1 | CPU state of a PC: all registers + segment regs, RFLAGS, CR0/2/3/4, EFER, GDTR/IDTR, CPL; real-mode 16-bit decode (prefixes 66/67, seg:off) | hand-made boot sector prints a char |
+| P2 | BIOS in simucli (not a real BIOS image): INT 10h (text), 13h (disk, LBA ext), 15h (E820 memory map), 16h (keyboard), 1Ah (time); IVT at 0 | 512-byte boot sector from a raw disk image runs |
+| P3 | Devices: 8259 PIC, 8253 PIT, 8042 + PS/2 keyboard, CMOS RTC, serial 16550 (stdio), VGA text mode 0xB8000 -> terminal | timer interrupt test, serial echo |
+| P4 | Protected mode + interrupts: lgdt/lidt/ltr, mov cr, far jmp/call, iret, int/exceptions, 32-bit decode | tiny 32-bit kernel (ours) runs |
+| P5 | Long mode + paging: EFER.LME, 4-level page walk with TLB, #PF, syscall/sysret, MSRs, CPUID, rdtsc, cli/sti/hlt, rep string ops, I/O ports | our own 64-bit kernel (Chemora) boots |
+| P6 | Disk and ISO: raw image file as IDE/ATA PIO disk (then AHCI if a guest needs it); ISO9660 + El Torito (no-emulation) boot via BIOS INT 13h CD | boots an ISO to its bootloader (syslinux / GRUB) |
+| P7 | Linux guest: bzImage boot protocol, initrd, serial console, APIC/IOAPIC or `noapic`, ACPI-less boot flags | alpine-virt reaches a shell on serial |
+| P8 | Speed: block cache of decoded instructions, soft TLB, device timing | boot < 1 minute on the phone |
+| P9 | UEFI (OVMF-like services) — only if the owner wants it after P7 | later |
+
+## Decisions (technical, AI, adjustable)
+* Own small BIOS in the simulator (INT handlers done natively), not a firmware image: fewer parts, we see every call.
+* Console = the terminal (serial + VGA text); no pixel screen before P7 (the cmf popup can take VGA later).
+* The user-mode x86 engine stays; system features are added to the same decoder behind a `pc` mode flag.
+
+## Next
+P0 + P1: write `simu/pc.j` (board + CPU system state) and the first 16-bit boot sector test.
