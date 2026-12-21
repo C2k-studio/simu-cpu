@@ -47,7 +47,7 @@ b(0x48,0x83,0xC4,0x08)                                      # add rsp,8 (the err
 b(0x48,0xCF)                                                # iretq
 sysh = len(c)
 b(0xC6,0x40,0x04,ord('S'))                                 # the handler: 'S'
-b(0x48,0x0F,0x07)                                          # sysretq
+b(0xFF,0xE1)                                                # jmp rcx (a real sysretq goes to ring 3: see mk_boot6.py)
 gdt = len(c)
 c.extend(bytes(8))
 c.extend(bytes([0xFF,0xFF,0,0,0,0x9A,0xCF,0]))              # 08: code 32

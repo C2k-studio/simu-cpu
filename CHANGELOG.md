@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.15 (2026-12-21)
+* **`simucli pc`: rings and page rights.** The CPU now has a privilege level (from CS): ring 3 code runs with the rights of a program. Pages have rights (read only with CR0.WP, user / supervisor, no-execute with EFER.NXE) and a failure is a page fault with the right error code; `ltr` and the TSS (the stack RSP0 and the IST stacks), an interrupt from ring 3 changes the stack, the DPL of an INT gate is checked, privileged instructions at ring 3 give #GP, `swapgs` and the GS base work, and 32-bit (2 level, 4 MiB) paging is there. An instruction that faults is undone (registers and flags) and runs again after the handler. New test: tests/mk_boot6.py.
+
 ## 0.6.14 (2026-12-21)
 * **Added: `simucli pc BOOTSECTOR|DISK.img [LIMIT]`, the first steps of a PC (docs: simu/docs/pc-boot.md, stages P1 to P3).** A 16-bit real-mode core runs a boot sector at 0000:7C00: the integer instructions, shifts, mul / div, string instructions with rep, `pushf`/`popf`, far call/return, `0F` jumps and movzx/movsx, real interrupts (IVT, `iret`, `cli`/`sti`, `hlt`), the PIC (IRQ0) and the PIT timer, port I/O (the serial port 3F8h prints), and the text screen at B8000h (shown when the program ends). The BIOS is native: INT 10h text, 13h disk (CHS and LBA, from the image file), 15h memory map (E820), 16h keyboard, 1Ah time. Then protected mode (GDT, 32-bit code with SIB, IDT gates, `iretd`) and long mode with 4 level paging (`#PF`, 64-bit gates, `iretq`, `wrmsr`, `syscall` / `sysretq`, `cpuid`). `SIMUCLI_PCTRACE=1` prints the address of each instruction. Not yet: ISO boot and a Linux guest (stages P6 and P7).
 * New tests: tests/mk_boot1.py to mk_boot5.py in test_x86.sh.

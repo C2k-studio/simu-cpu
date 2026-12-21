@@ -54,5 +54,8 @@ python3 tests/mk_boot4.py "$T/boot4.bin"
 # stage P5: long mode, 4 level paging (the high half), wrmsr, syscall / sysretq, a page fault with a 64-bit IDT gate and iretq
 python3 tests/mk_boot5.py "$T/boot5.bin"
 [ "$("$S" pc "$T/boot5.bin" 2>&1)" = "LMS!FW" ] || fail "pc: the long mode test does not show LMS!FW"
+# stage P5b: ring 3, a TSS stack switch, page rights (read only, supervisor, no-execute), #GP at ring 3
+python3 tests/mk_boot6.py "$T/boot6.bin"
+[ "$("$S" pc "$T/boot6.bin" 2>&1)" = "ABCDG" ] || fail "pc: the ring 3 test does not show ABCDG"
 echo "passed $ok, failed $bad"; [ $bad = 0 ]
 echo "simucli x86-64 tests: ok"

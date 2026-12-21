@@ -13,7 +13,7 @@ i64 x86_gsize;                      // its size in bytes
 i64 x86_r[16];                      // rax rcx rdx rbx rsp rbp rsi rdi r8 .. r15
 i64 x86_rip;
 i64 x86_cf; i64 x86_zf; i64 x86_sf; i64 x86_of; i64 x86_pf; i64 x86_af; i64 x86_df;
-i64 x86_fsbase;
+i64 x86_fsbase; i64 x86_gsbase;
 i64 x86_running;
 i64 x86_exit_code;
 i64 x86_g_min;                      // the top bit: unsigned comparison = signed comparison of (a xor g_min)
@@ -53,48 +53,95 @@ i64 x86_shr(i64 x, i64 n) {
     return (x >> n) & ((1 << (64 - n)) - 1);
 }
 
-// ---------- paging (simucli pc, long mode): a 4 level page walk with a small TLB; a missing page sets x86_pf_flag and the caller gives up the access
-i64 x86_pg;                         // 1: the addresses of the guest are virtual
+// ---------- paging (simucli pc): 4 level (long mode) or 2 level (32 bit); the permissions (R/W, U/S, NX) are checked; a failure sets x86_pf_flag
+// and the caller gives up the access (simucli pc then delivers #PF with CR2 and the error code)
+i64 x86_rd_phys4(i64 pa) { int^ q = (int^)@x86_gm[pa]; return q[0] & 4294967295; }
+i64 x86_pg;                         // 0: addresses are physical, 1: 4 level paging, 2: 32 bit paging
 i64 x86_cr3; i64 x86_cr2; i64 x86_pf_flag; i64 x86_pf_err;
-i64 x86_tlbv[256]; i64 x86_tlbp[256];
+i64 x86_cpl;                        // the privilege level of the code (0 or 3)
+i64 x86_wp; i64 x86_nxe; i64 x86_pse;   // CR0.WP, EFER.NXE, CR4.PSE
+i64 x86_tlbv[256]; i64 x86_tlbp[256]; i64 x86_tlbf[256];   // the flags: 1 writable, 2 user, 4 no-execute
 void x86_tlb_flush() { for i in 0..256 { x86_tlbv[i] = 0; } }
-i64 x86_xlate(i64 a, i64 wr) {
+i64 x86_pf(i64 a, i64 kind, i64 present) {
+    if x86_pf_flag == 1 { return -1; }                              // the first fault of an instruction is the one that counts
+    x86_pf_flag = 1; x86_cr2 = a;
+    if x86_trace == 1 { jerr << "page fault: address " << tohex(a) << " kind " << tohex(kind) << " present " << tohex(present) << " cpl " << tohex(x86_cpl) << "\n"; }
+    i64 e = present;
+    if kind == 1 { e = e | 2; }
+    if x86_cpl == 3 { e = e | 4; }
+    if kind == 2 { e = e | 16; }
+    x86_pf_err = e;
+    return -1;
+}
+// kind: 0 read, 1 write, 2 instruction fetch
+i64 x86_xlate(i64 a, i64 kind) {
+    if x86_pg == 2 { a = a & 0xffffffff; }
     i64 vpn = (a >> 12) & 0xfffffffff;
     i64 slot = vpn & 255;
-    if x86_tlbv[slot] == vpn + 1 { return x86_tlbp[slot] | (a & 4095); }
-    i64 e = x86_cr3 & 0x000ffffffffff000;
-    i64 lvl = 3; i64 span = 4096; i64 base = 0;
-    bool done = false;
-    while !done {
-        i64 pa = e + ((a >> (12 + 9 * lvl)) & 511) * 8;
-        if pa < 0 || pa + 8 > x86_gsize { x86_pf_flag = 1; x86_cr2 = a; x86_pf_err = wr * 2; return -1; }
-        i64^ pp = (i64^)@x86_gm[pa];
-        i64 ent = pp[0];
-        if (ent & 1) == 0 { x86_pf_flag = 1; x86_cr2 = a; x86_pf_err = wr * 2; return -1; }
-        if lvl == 0 { base = ent & 0x000ffffffffff000; done = true; }
-        else if lvl <= 2 && (ent & 128) != 0 { span = 1 << (12 + 9 * lvl); base = ent & 0x000fffffffffffff & ~(span - 1); done = true; }
-        else { e = ent & 0x000ffffffffff000; lvl -= 1; }
+    i64 phys = 0; i64 fl = 0;
+    if x86_tlbv[slot] == vpn + 1 { phys = x86_tlbp[slot] | (a & 4095); fl = x86_tlbf[slot]; }
+    else {
+        i64 w = 1; i64 u = 1; i64 nx = 0;
+        i64 span = 4096; i64 base = 0;
+        if x86_pg == 2 {
+            i64 pa = (x86_cr3 & 0xfffff000) + ((a >> 22) & 1023) * 4;
+            if pa < 0 || pa + 4 > x86_gsize { return x86_pf(a, kind, 0); }
+            i64 pde = x86_rd_phys4(pa);
+            if (pde & 1) == 0 { return x86_pf(a, kind, 0); }
+            w = (pde >> 1) & 1; u = (pde >> 2) & 1;
+            if (pde & 128) != 0 && x86_pse == 1 { span = 1 << 22; base = pde & 0xffc00000; }
+            else {
+                i64 qa = (pde & 0xfffff000) + ((a >> 12) & 1023) * 4;
+                if qa < 0 || qa + 4 > x86_gsize { return x86_pf(a, kind, 0); }
+                i64 pte = x86_rd_phys4(qa);
+                if (pte & 1) == 0 { return x86_pf(a, kind, 0); }
+                w = w & ((pte >> 1) & 1); u = u & ((pte >> 2) & 1);
+                base = pte & 0xfffff000;
+            }
+        } else {
+            i64 e = x86_cr3 & 0x000ffffffffff000;
+            i64 lvl = 3;
+            bool done = false;
+            while !done {
+                i64 pa = e + ((a >> (12 + 9 * lvl)) & 511) * 8;
+                if pa < 0 || pa + 8 > x86_gsize { return x86_pf(a, kind, 0); }
+                i64^ pp = (i64^)@x86_gm[pa];
+                i64 ent = pp[0];
+                if (ent & 1) == 0 { return x86_pf(a, kind, 0); }
+                w = w & ((ent >> 1) & 1); u = u & ((ent >> 2) & 1);
+                if ent < 0 { nx = 1; }
+                if lvl == 0 { base = ent & 0x000ffffffffff000; done = true; }
+                else if lvl <= 2 && (ent & 128) != 0 { span = 1 << (12 + 9 * lvl); base = ent & 0x000fffffffffffff & ~(span - 1); done = true; }
+                else { e = ent & 0x000ffffffffff000; lvl -= 1; }
+            }
+        }
+        phys = base + (a & (span - 1));
+        fl = w | (u << 1) | (nx << 2);
+        x86_tlbv[slot] = vpn + 1; x86_tlbp[slot] = phys & ~4095; x86_tlbf[slot] = fl;
     }
-    i64 phys = base + (a & (span - 1));
-    x86_tlbv[slot] = vpn + 1; x86_tlbp[slot] = phys & ~4095;
+    if x86_cpl == 3 {
+        if (fl & 2) == 0 { return x86_pf(a, kind, 1); }
+        if kind == 1 && (fl & 1) == 0 { return x86_pf(a, kind, 1); }
+    } else if kind == 1 && (fl & 1) == 0 && x86_wp == 1 { return x86_pf(a, kind, 1); }
+    if kind == 2 && (fl & 4) != 0 && x86_nxe == 1 { return x86_pf(a, kind, 1); }
     return phys;
 }
 
 // ---------- memory
 i64 x86_rd8(i64 a) {
-    if x86_pg == 1 { a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; } }
+    if x86_pg != 0 { a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; } }
     if a < 0 || a >= x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     return x86_gm[a] & 255;
 }
 
 void x86_wr8(i64 a, i64 v) {
-    if x86_pg == 1 { a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; } }
+    if x86_pg != 0 { a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; } }
     if a < 0 || a >= x86_gsize { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
     x86_gm[a] = (char)(v & 255);
 }
 
 i64 x86_rd(i64 a, i64 sz) {
-    if x86_pg == 1 {
+    if x86_pg != 0 {
         if (a & 4095) + sz > 4096 { i64 v = 0; i64 i = sz - 1; while i >= 0 { v = (v << 8) | x86_rd8(a + i); i -= 1; } return v; }
         a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; }
     }
@@ -108,7 +155,7 @@ i64 x86_rd(i64 a, i64 sz) {
 }
 
 void x86_wr(i64 a, i64 sz, i64 v) {
-    if x86_pg == 1 {
+    if x86_pg != 0 {
         if (a & 4095) + sz > 4096 { for i in 0..sz { x86_wr8(a + i, v & 255); v = v >> 8; } return; }
         a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; }
     }
@@ -219,7 +266,13 @@ i64 x86_mdmod; i64 x86_mdreg; i64 x86_mdrm; i64 x86_ea; i64 x86_ismem;
 
 i64 x86_fetch8() {
     i64 a = x86_pc;
-    if x86_pg == 1 { x86_pc = a + 1; return x86_rd8(a); }
+    if x86_pg != 0 {
+        x86_pc = a + 1;
+        i64 pa = x86_xlate(a, 2);
+        if x86_pf_flag == 1 { return 0; }
+        if pa < 0 || pa >= x86_gsize { x86_fault("read outside the memory (" + tohex(pa) + ")"); return 0; }
+        return x86_gm[pa] & 255;
+    }
     if a < 0 || a >= x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     x86_pc = a + 1;
     return x86_gm[a] & 255;
@@ -260,7 +313,7 @@ void x86_modrm(i64 immsz) {
     }
     if x86_mdmod == 1 { base += x86_sx(x86_fetch8(), 1); }
     if x86_mdmod == 2 { base += x86_sx(x86_fetch32(), 4); }
-    if x86_seg == 1 { base += x86_fsbase; }
+    if x86_seg == 1 { base += x86_fsbase; } else if x86_seg == 2 { base += x86_gsbase; }
     x86_ea = base;
 }
 
@@ -1247,13 +1300,15 @@ void x86_step() {
     x86_pfx66 = 0; x86_pfxf2 = 0; x86_pfxf3 = 0; x86_seg = 0;
     x86_rex = 0; x86_rexw = 0; x86_rexr = 0; x86_rexx = 0; x86_rexb = 0;
     i64 op = x86_fetch8();
+    if x86_pf_flag == 1 { return; }
     bool more = true;
     while more && x86_running == 1 {
         if op == 0x66 { x86_pfx66 = 1; op = x86_fetch8(); }
         else if op == 0xf2 { x86_pfxf2 = 1; op = x86_fetch8(); }
         else if op == 0xf3 { x86_pfxf3 = 1; op = x86_fetch8(); }
         else if op == 0x64 { x86_seg = 1; op = x86_fetch8(); }
-        else if op == 0x65 || op == 0x2e || op == 0x3e || op == 0x26 || op == 0x36 || op == 0xf0 || op == 0x67 { op = x86_fetch8(); }
+        else if op == 0x65 { x86_seg = 2; op = x86_fetch8(); }
+        else if op == 0x2e || op == 0x3e || op == 0x26 || op == 0x36 || op == 0xf0 || op == 0x67 { op = x86_fetch8(); }
         else { more = false; }
     }
     if (op & 0xf0) == 0x40 {
