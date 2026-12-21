@@ -20,6 +20,14 @@ simugui/      the window front end (Windows now; Linux desktop planned)
 | simucli | 0.6.15 released; the new prompt (22 commands like the QEMU monitor) and machine profiles are in the plan |
 | simugui | the Windows window app only |
 
+## The rule: no mixing (owner 2026-12-21: "separate the cores, do not mix, in layers")
+| Part | Is | Must NOT contain |
+|---|---|---|
+| the engine (`simu-core`, the cores, `simu-dev`, `simu-fw`, `siwin-x86`, `simu-linux`, `machine/`) | the simulator itself; it builds and tests alone | a prompt, a window, text for a person |
+| `simucli` | the terminal front end | CPU, device or window code |
+| `simugui` | the window front end | CPU or device code; the commands (it takes them from the same command layer as simucli) |
+A CPU core imports only `simu-core`; a front end never imports the other front end; the engine never imports a front end. **`python3 tools/check_layers.py`** checks it (also in `tests/all.sh`). Measured today: 4 couplings (the Windows layer and the x86 core call each other: `win_...` 9 names, `x86_...` 188 names), written to `tools/layers-baseline.txt` as the debt; the ARM64 core is clean.
+
 ## The layers
 ```
  the user:        simucli (terminal)   simugui (window)   tests / CI (no person)
