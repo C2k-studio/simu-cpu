@@ -12,6 +12,7 @@ char^ x86_gm;                       // the guest memory: guest address a is gm[a
 i64 x86_gsize;                      // its size in bytes
 i64 x86_r[16];                      // rax rcx rdx rbx rsp rbp rsi rdi r8 .. r15
 i64 x86_rip;
+i64 x86_nullpage;                    // 1 for a user program (Linux, Windows): the first page is never there, a pointer that is null is a fault (SIGSEGV on a real machine); 0 for a PC, where address 0 is the table of the vectors
 i64 x86_cf; i64 x86_zf; i64 x86_sf; i64 x86_of; i64 x86_pf; i64 x86_af; i64 x86_df;
 i64 x86_fsbase; i64 x86_gsbase;
 i64 x86_running;
@@ -156,13 +157,13 @@ i64 x86_xlate(i64 a, i64 kind) {
 // ---------- memory
 i64 x86_rd8(i64 a) {
     if x86_pg != 0 { a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; } }
-    if a < 0 || a >= x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     return x86_gm[a] & 255;
 }
 
 void x86_wr8(i64 a, i64 v) {
     if x86_pg != 0 { a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; } }
-    if a < 0 || a >= x86_gsize { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
     x86_gm[a] = (char)(v & 255);
 }
 
@@ -171,7 +172,7 @@ i64 x86_rd(i64 a, i64 sz) {
         if (a & 4095) + sz > 4096 { i64 v = 0; i64 i = sz - 1; while i >= 0 { v = (v << 8) | x86_rd8(a + i); i -= 1; } return v; }
         a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; }
     }
-    if a < 0 || a + sz > x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; return p[0]; }                          // the host is little endian like x86: one load (speed 2026-12-20)
     if sz == 4 { int^ q = (int^)@x86_gm[a]; return q[0] & 4294967295; }
     i64 v = 0;
@@ -185,7 +186,7 @@ void x86_wr(i64 a, i64 sz, i64 v) {
         if (a & 4095) + sz > 4096 { for i in 0..sz { x86_wr8(a + i, v & 255); v = v >> 8; } return; }
         a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; }
     }
-    if a < 0 || a + sz > x86_gsize { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; p[0] = v; return; }
     if sz == 4 { int^ q = (int^)@x86_gm[a]; q[0] = (int)(v & 4294967295); return; }
     for i in 0..sz { x86_gm[a + i] = (char)(v & 255); v = v >> 8; }
@@ -446,7 +447,19 @@ i64 x86_exec(i64 pathp, i64 argv) {
     char head[20];
     i64 got = Sys::read(fd, @head, 20);
     Sys::close(fd);
-    if got < 20 || head[0] != 127 || head[1] != 'E' || head[4] != 2 || head[16] != 2 || head[18] != 0x3e { return -8; }   // a static x86-64 program only
+    bool is_x86 = got >= 20 && head[0] == 127 && head[1] == 'E' && head[4] == 2 && head[16] == 2 && head[18] == 0x3e;
+    if !is_x86 {                                                // a program of THIS machine (a tool of the system, a script): the real execve, with the arguments and the variables of the program
+        i64^ hostargv = (i64^)Mem::alloc(8 * (args.len + 1));
+        for i = 0 < args.len; i++ { hostargv[i] = (i64)args[i].c(); }
+        hostargv[args.len] = 0;
+        i64 ne = 0;
+        while Sys::arg(Sys::argc() + 1 + ne) != null && ne < 400 { ne += 1; }
+        i64^ hostenv = (i64^)Mem::alloc(8 * (ne + 1));
+        for i = 0 < ne; i++ { hostenv[i] = (i64)Sys::arg(Sys::argc() + 1 + i); }
+        hostenv[ne] = 0;
+        i64 er = Sys::execve(path.c(), (void^)hostargv, (void^)hostenv);
+        return er;                                              // it came back: the error
+    }
     if args.len == 0 { args.push(path + ""); }
     Sys::munmap((void^)x86_gm, x86_gsize);
     x86_gm = (char^)Sys::mmap(x86_gsize);
@@ -1543,6 +1556,55 @@ bool x86_op_38() {
         x86_xl[x86_mdreg] = lo; x86_xh[x86_mdreg] = hi;
         return true;
     }
+    if op3 == 0x00 || op3 == 0x01 || op3 == 0x02 || op3 == 0x1c || op3 == 0x1d || op3 == 0x1e {      // SSSE3: pshufb, phaddw, phaddd, pabsb, pabsw, pabsd
+        x86_modrm(0);
+        i64 slo = x86_xm_lo(16); i64 shi = x86_xm_hi();
+        i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+        i64 rlo = 0; i64 rhi = 0;
+        if op3 == 0x00 {                                                       // pshufb: byte i of the result is the byte of the destination that the low 4 bits of byte i of the source name, or 0 when the top bit is set
+            for i in 0..16 {
+                i64 m = 0;
+                if i < 8 { m = x86_shr(slo, i * 8) & 255; } else { m = x86_shr(shi, (i - 8) * 8) & 255; }
+                i64 b = 0;
+                if (m & 128) == 0 { i64 j = m & 15; if j < 8 { b = x86_shr(d0, j * 8) & 255; } else { b = x86_shr(d1, (j - 8) * 8) & 255; } }
+                if i < 8 { rlo = rlo | (b << (i * 8)); } else { rhi = rhi | (b << ((i - 8) * 8)); }
+            }
+        }
+        if op3 == 0x01 {                                                       // phaddw: the sums of the pairs of 16 bit words: the destination first, then the source
+            i64 sums[8];
+            for k in 0..4 { sums[k] = (x86_shr(d0, k * 32) & 65535) + (x86_shr(d0, k * 32 + 16) & 65535); }
+            for k in 0..4 { i64 pr = k; if k < 2 { sums[4 + k] = (x86_shr(slo, k * 32) & 65535) + (x86_shr(slo, k * 32 + 16) & 65535); } else { sums[4 + k] = (x86_shr(shi, (k - 2) * 32) & 65535) + (x86_shr(shi, (k - 2) * 32 + 16) & 65535); } }
+            sums[0] = (x86_shr(d0, 0) & 65535) + (x86_shr(d0, 16) & 65535); sums[1] = (x86_shr(d0, 32) & 65535) + (x86_shr(d0, 48) & 65535);
+            sums[2] = (x86_shr(d1, 0) & 65535) + (x86_shr(d1, 16) & 65535); sums[3] = (x86_shr(d1, 32) & 65535) + (x86_shr(d1, 48) & 65535);
+            sums[4] = (x86_shr(slo, 0) & 65535) + (x86_shr(slo, 16) & 65535); sums[5] = (x86_shr(slo, 32) & 65535) + (x86_shr(slo, 48) & 65535);
+            sums[6] = (x86_shr(shi, 0) & 65535) + (x86_shr(shi, 16) & 65535); sums[7] = (x86_shr(shi, 32) & 65535) + (x86_shr(shi, 48) & 65535);
+            for k in 0..4 { rlo = rlo | ((sums[k] & 65535) << (k * 16)); rhi = rhi | ((sums[4 + k] & 65535) << (k * 16)); }
+        }
+        if op3 == 0x02 {                                                       // phaddd: the sums of the pairs of 32 bit words: the destination first, then the source
+            i64 e0 = ((d0 & 0xffffffff) + (x86_shr(d0, 32) & 0xffffffff)) & 0xffffffff;
+            i64 e1 = ((d1 & 0xffffffff) + (x86_shr(d1, 32) & 0xffffffff)) & 0xffffffff;
+            i64 e2 = ((slo & 0xffffffff) + (x86_shr(slo, 32) & 0xffffffff)) & 0xffffffff;
+            i64 e3 = ((shi & 0xffffffff) + (x86_shr(shi, 32) & 0xffffffff)) & 0xffffffff;
+            rlo = e0 | (e1 << 32); rhi = e2 | (e3 << 32);
+        }
+        if op3 == 0x1c || op3 == 0x1d || op3 == 0x1e {                         // pabsb, pabsw, pabsd: the absolute value of each lane of the SOURCE
+            i64 w = 8; if op3 == 0x1d { w = 16; } if op3 == 0x1e { w = 32; }
+            i64 lanes = 64 / w;
+            i64 mask = (1 << w) - 1;
+            for half in 0..2 {
+                i64 src = slo; if half == 1 { src = shi; }
+                i64 out = 0;
+                for k in 0..lanes {
+                    i64 v = x86_shr(src, k * w) & mask;
+                    if (v >> (w - 1)) != 0 { v = ((~v) + 1) & mask; }
+                    out = out | (v << (k * w));
+                }
+                if half == 0 { rlo = out; } else { rhi = out; }
+            }
+        }
+        x86_xl[x86_mdreg] = rlo; x86_xh[x86_mdreg] = rhi;
+        return true;
+    }
     if op3 == 0x40 {
         x86_modrm(0);
         i64 slo = x86_xm_lo(8); i64 shi = x86_xm_hi();
@@ -2049,6 +2111,7 @@ i64 x86_kind(i64 k) {
 
 // the memory of the guest and the program in it: 1 when it is loaded, 0 when it is not (the reason is said)
 i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bool counting, bool tracing) {
+    x86_nullpage = 1;
     x86_pass_env = with_env;
     x86_g_min = 1 << 63;
     x86_ilimit = limit;

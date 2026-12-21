@@ -968,6 +968,7 @@ void pc_step64() {
 i64 pc_is_cd;                     // 1 when the image that was opened is a CD (El Torito), 0 for a boot sector
 
 i64 pc_open(String path, bool read_keys) {
+    x86_nullpage = 0;
     x86_gsize = 1 << 26;                                            // 64 MiB of RAM (only what is touched takes memory)
     x86_gm = (char^)Sys::mmap(x86_gsize);
     if x86_gm == null { jerr << host_prefix() << "cannot get memory\n"; return 1; }

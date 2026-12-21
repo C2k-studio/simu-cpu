@@ -33,7 +33,7 @@ void win_fault(String msg) {
 
 // the memory of the guest: flat (a Windows program runs without paging), a reading or a writing outside it is a fault
 i64 win_rd(i64 a, i64 sz) {
-    if a < 0 || a + sz > wsize { win_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 4096 || a + sz > wsize { win_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     if sz == 8 { i64^ p = (i64^)@wmem[a]; return p[0]; }
     if sz == 4 { int^ q = (int^)@wmem[a]; return q[0] & 4294967295; }
     i64 v = 0;
@@ -43,7 +43,7 @@ i64 win_rd(i64 a, i64 sz) {
 }
 
 void win_wr(i64 a, i64 sz, i64 v) {
-    if a < 0 || a + sz > wsize { win_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if a < 4096 || a + sz > wsize { win_fault("write outside the memory (" + tohex(a) + ")"); return; }
     if sz == 8 { i64^ p = (i64^)@wmem[a]; p[0] = v; return; }
     if sz == 4 { int^ q = (int^)@wmem[a]; q[0] = (int)(v & 4294967295); return; }
     for i in 0..sz { wmem[a + i] = (char)(v & 255); v = v >> 8; }
