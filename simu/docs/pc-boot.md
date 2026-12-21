@@ -23,5 +23,9 @@ no segments, no paging, no interrupts). Every stage below ends with a test in te
 * Console = the terminal (serial + VGA text); no pixel screen before P7 (the cmf popup can take VGA later).
 * The user-mode x86 engine stays; system features are added to the same decoder behind a `pc` mode flag.
 
+## Status
+* P1 done (2026-12-21): `simucli pc BOOTSECTOR` runs a real-mode boot sector (tests/mk_boot1.py).
+* P2 mostly done: INT 10h/13h (CHS + LBA)/15h E820/16h/1Ah, shifts, mul/div, pushf/popf, retf, 0F jcc/movzx/movsx (tests/mk_boot2.py). Missing: iret and a real interrupt table, cmps/scas, rcl/rcr, 64-bit div.
+
 ## Next
-P0 + P1: write `simu/pc.j` (board + CPU system state) and the first 16-bit boot sector test.
+P3: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).

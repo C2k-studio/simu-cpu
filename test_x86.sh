@@ -42,5 +42,8 @@ grep -q "break point 0x0" "$T/px.out" || fail "prompt: /break of an x86-64 progr
 # the PC board, stage P1: a real-mode boot sector prints with INT 10h
 python3 tests/mk_boot1.py "$T/boot1.bin"
 [ "$("$S" pc "$T/boot1.bin" 2>&1)" = "Hello, PC" ] || fail "pc: the boot sector does not print Hello, PC"
+# stage P2: mul, shl, div, INT 13h read of a second sector, INT 15h E820
+python3 tests/mk_boot2.py "$T/boot2.img"
+[ "$("$S" pc "$T/boot2.img" 2>&1)" = "OK" ] || fail "pc: the BIOS test sector (mul div shl INT 13h E820) does not print OK"
 echo "passed $ok, failed $bad"; [ $bad = 0 ]
 echo "simucli x86-64 tests: ok"
