@@ -5,10 +5,10 @@
 // The machine itself is the engine simu (a separate project); this file is the command line around it.
 // PROG is a .jex source (built with jexcmp) or an ARM64 static program: a Linux program, or a bare one (#target virt) that runs on the empty machine.
 #import <stdlib>
-#import "simu"                  // the engine of ARM64: the folder simu-arm64 of this repository (build.sh gives its place with -I)
+#import "simu-arm64"                  // the engine of ARM64: the folder simu-arm64 of this repository (build.sh gives its place with -I)
 #import <menu>
-#import "x86"                   // the x86-64 core of the engine (it came from the tool jx86)
-#import "pc"                      // the PC board: a real-mode core that runs a boot sector (docs/pc-boot.md)
+#import "simu-x86"                   // the x86-64 core of the engine (it came from the tool jx86)
+#import "simu-pc"                      // the PC board: a real-mode core that runs a boot sector (docs/pc-boot.md)
 
 bool g_eof;
 

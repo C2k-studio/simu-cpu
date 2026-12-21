@@ -1,7 +1,7 @@
 // simu inside your own program: load a program, run a part of it, look at the machine, run the rest.
 //   jexcmp -I . examples/embed.jex -o embed && ./embed guest
 #import <stdlib>
-#import "simu"
+#import "simu-arm64"
 
 fnv main() {
     String[] a = Env::args();

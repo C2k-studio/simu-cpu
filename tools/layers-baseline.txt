@@ -1,4 +1,4 @@
-simu-x86/x86.j: simu-x86 imports 'win' of siwin-x86 (not allowed: simu-x86 may use simu-core)
-simu-x86/x86.j: simu-x86 uses 9 names of siwin-x86 (the prefix win_)
-siwin-x86/win.j: siwin-x86 uses 138 names of simu-x86 (the prefix x86_)
-siwin-x86/win_th.j: siwin-x86 uses 50 names of simu-x86 (the prefix x86_)
+simu-x86/simu-x86.j: simu-x86 imports 'siwin-x86' of siwin-x86 (not allowed: simu-x86 may use simu-core)
+simu-x86/simu-x86.j: simu-x86 uses 9 names of siwin-x86 (the prefix win_)
+siwin-x86/siwin-x86-threads.j: siwin-x86 uses 50 names of simu-x86 (the prefix x86_)
+siwin-x86/siwin-x86.j: siwin-x86 uses 138 names of simu-x86 (the prefix x86_)

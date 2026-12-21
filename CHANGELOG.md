@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+* **Changed: the source files are named after their part** (owner: "why is it simu.j, not simu-arm.j; do the same for x86"; chosen: `simu-arm64.j`): `simu-arm64/simu.j` -> `simu-arm64.j`; `simu-x86/x86.j` -> `simu-x86.j`; `simu-x86/pc.j` -> `simu-pc.j`; `siwin-x86/win.j` -> `siwin-x86.j`; `siwin-x86/win_th.j` -> `siwin-x86-threads.j`; `simu-core/host.j` -> `simu-host.j` (`git mv`: the history is kept). The `#import` lines of `simu-x86.j`, `siwin-x86.j`, `simucli/simucli.jex`, `simu-arm64/test.sh` and `simu-arm64/examples/embed.jex`, and the texts of the READMEs, `CONTRIBUTING.md`, `docs/API.md`, `docs/pc-boot.md` and the headers of the files follow. The names of the functions do not change (the prefixes `sm_`, `x86_`, `pc_`, `win_`, `host_` stay). `tools/layers-baseline.txt` is written again with the new names (4 couplings, as before).
+* **Measured after the change:** `tests/all.sh`: 12 passed, 0 failed; `test.sh`: passed 45, failed 0; the kit through simucli: Linux 51 passed / 7 different, Windows 47 passed / 10 different (the same as before the change).
+
 ## 0.6.16 (2026-12-21)
 **The folders are split into parts, the machine profiles and the Host exist, and the layers have a check.** The list below is everything of this version.
 * **Fixed: `tests/all.sh` reported a false failure when the kit changed.** It takes every 7th program of the kit by position, so a kit with more programs (49.8: 404 Windows programs, before 364) moved the sample, and a program of the baseline that was not sampled counted as failed (t114_struct_ctor, t142_sys, t175_threads: run by hand, their output is the expected one). Now it writes `_out/all/kit_linux.tried` / `kit_win.tried` and compares the baseline only with the programs that were tried. Result: `tests/all.sh: 12 passed, 0 failed` (before: 11 passed, 1 failed).

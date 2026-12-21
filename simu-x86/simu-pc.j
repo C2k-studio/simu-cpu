@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
 // distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // simu: the PC board, stage P1 (docs/pc-boot.md): a 16-bit real-mode core that runs a boot sector. It borrows the
-// memory, the registers x86_r[], the flags and x86_alu / x86_cond of the x86-64 core (x86.j). The BIOS is native:
+// memory, the registers x86_r[], the flags and x86_alu / x86_cond of the x86-64 core (simu-x86.j). The BIOS is native:
 // INT 10h AH=0Eh prints a character, INT 16h AH=0 reads one, INT 19h / hlt stop the machine. Not yet: shifts, mul/div,
 // 0F xx, protected mode (stages P2 to P5).
 
@@ -860,7 +860,7 @@ void pc_vga_dump() {
     }
 }
 
-// ---------- long mode: the 64-bit core of x86.j runs the ordinary instructions; the system instructions are done here
+// ---------- long mode: the 64-bit core of simu-x86.j runs the ordinary instructions; the system instructions are done here
 i64 pc_f8() { i64 v = x86_rd8(x86_rip); x86_rip = x86_rip + 1; return v; }
 
 void pc_step64() {

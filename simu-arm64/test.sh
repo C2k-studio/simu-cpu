@@ -13,7 +13,7 @@ grep -q "an empty machine: true" "$T/o" && grep -q "after 100 instructions" "$T/
 # the interface: errors as text, break points, registers, memory, a fault that stops the machine and not the host, names that do not clash
 cat > "$T/t.jex" <<'JEX'
 #import <stdlib>
-#import "simu"
+#import "simu-arm64"
 String pc;                       // the host may use any name: the engine's own names begin with sm_
 fnv check(bool ok, String what) { if !ok { jout << "FAIL " << what << "\n"; Sys::exit(1); } }
 fnv main() {
@@ -49,7 +49,7 @@ grep -q "the host goes on" "$T/o" || bad "the host must go on after a fault"
 "$JCMP" examples/vectors.jex -o "$T/vec" >/dev/null 2>"$T/o" || bad "the vector program does not build"
 cat > "$T/h.jex" <<'JEX'
 #import <stdlib>
-#import "simu"
+#import "simu-arm64"
 fnv main() { Simu::init(); String[] a = Env::args(); String w = Simu::load(a[1] + "", a, 64); if w.len > 0 { jout << w << "\n"; Sys::exit(2); } Simu::run(0); Sys::exit((int)Simu::exit_code()); }
 JEX
 "$JCMP" -I "$D" "$T/h.jex" -o "$T/h" >/dev/null 2>"$T/o" || bad "the runner does not build"

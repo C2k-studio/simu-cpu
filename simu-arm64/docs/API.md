@@ -1,7 +1,7 @@
 # The interface of simu
 
 `#import "simu"`, and give the compiler the folder: `jexcmp -I path/to/simu program.jex`. One machine at a time. Only `struct Simu` is the interface;
-every other name in `simu.j` begins with `sm_` and may change in any version.
+every other name in `simu-arm64.j` begins with `sm_` and may change in any version.
 
 ## Start and load
 | call | gives | what it does |

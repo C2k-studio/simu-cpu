@@ -30,8 +30,8 @@ char x86_hbuf[8192];
 bool x86_pass_env;                   // the variables of this machine go to the program (--no-env: none)
 i64 x86_xl[16];                      // the registers xmm0..xmm15: the low and the high 64 bits
 i64 x86_xh[16];
-#import "host"                     // the Host of the front end (simu-core)
-#import "win"                      // the Windows layer: a PE file, and the kernel32 functions it calls (a part of its own)
+#import "simu-host"                     // the Host of the front end (simu-core)
+#import "siwin-x86"                      // the Windows layer: a PE file, and the kernel32 functions it calls (a part of its own)
 
 void x86_fault(String msg) {
     jerr << host_prefix() << msg << " at rip=0x" << tohex(x86_rip) << "\n";

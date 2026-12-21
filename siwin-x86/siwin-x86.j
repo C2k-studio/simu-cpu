@@ -1,7 +1,7 @@
-// siwin -- the Windows layer of simucli (the file is win.j for now).   (license: MPL-2.0)
+// siwin -- the Windows layer of simucli (the file is siwin-x86.j).   (license: MPL-2.0)
 // It loads a 64-bit Windows program (a PE file) into the guest memory of the x86-64 core, and answers the calls the program makes to
 // kernel32.dll itself, one function at a time (a table by name, no DLL is loaded). It is its own part of the engine: it is taken out by
-// deleting this file and the three lines that call win_* in x86.j. The functions are added as programs need them.
+// deleting this file and the three lines that call win_* in simu-x86.j. The functions are added as programs need them.
 // The program is found by the import table: each imported function gets a place in the "hook" page; a call that lands there is answered here.
 
 i64 win_on;                     // 1 when the program that runs is a Windows program
@@ -184,7 +184,7 @@ String win_wpath(i64 a) {
 i64 win_lasterr;
 i64 win_tfr;
 #import "win_font"
-#import "win_th"                                                 // GetLastError
+#import "siwin-x86-threads"                                                 // GetLastError
 
 i64 win_open(i64 name, i64 access, i64 how) {
     i64 flags = 0;

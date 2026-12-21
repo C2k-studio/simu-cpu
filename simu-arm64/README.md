@@ -2,7 +2,7 @@
 
 **A machine simulator that you can put into your own program.** Load an ARM64 program, run it or step it, read the registers and the memory, set
 break points, count what it does. It runs static Linux programs and **bare programs for an empty machine** (the `virt` board: exceptions, timer,
-MMU, serial port, disk, screen), so it can carry an operating system you write. One file, [`simu.j`](simu.j), written in
+MMU, serial port, disk, screen), so it can carry an operating system you write. One file, [`simu-arm64.j`](simu-arm64.j), written in
 [Jex](https://github.com/C2k-studio/Jexcmp).
 
 This folder is the engine of [simucli](../README.md) (the command line tool around it). It uses nothing outside the folder: copy it into your project.

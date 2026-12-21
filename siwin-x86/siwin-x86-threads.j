@@ -1,4 +1,4 @@
-// win_th.j -- threads, pipes and a virtual window for the Windows layer (siwin), added 2026-12-20 (owner: "run simucli_wingui.exe on simucli").
+// siwin-x86-threads.j -- threads, pipes and a virtual window for the Windows layer (siwin), added 2026-12-20 (owner: "run simucli_wingui.exe on simucli").
 // Threads are taken in turns (no two run at once): a thread gives the machine away when it must wait (an empty pipe, Sleep, a poll of the
 // messages, SwitchToThread, WaitForSingleObject). A call that cannot finish is tried again later: the instruction pointer stays on its hook.
 // The window is virtual: a window handle, a queue of keys (the variable SIMUCLI_KEYS, with \n for Enter), the text drawn by TextOutW is counted.
