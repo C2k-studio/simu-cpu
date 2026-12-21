@@ -39,5 +39,8 @@ grep -q "an x86-64 Linux program" "$T/px.out" || fail "prompt: /load of an x86-6
 grep -q "^rip 0x" "$T/px.out" || fail "prompt: /regs of an x86-64 program"
 grep -q "ended with the code" "$T/px.out" || fail "prompt: /run of an x86-64 program"
 grep -q "break point 0x0" "$T/px.out" || fail "prompt: /break of an x86-64 program"
+# the PC board, stage P1: a real-mode boot sector prints with INT 10h
+python3 tests/mk_boot1.py "$T/boot1.bin"
+[ "$("$S" pc "$T/boot1.bin" 2>&1)" = "Hello, PC" ] || fail "pc: the boot sector does not print Hello, PC"
 echo "passed $ok, failed $bad"; [ $bad = 0 ]
 echo "simucli x86-64 tests: ok"

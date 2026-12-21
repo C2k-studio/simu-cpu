@@ -1,0 +1,266 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// simu: the PC board, stage P1 (docs/pc-boot.md): a 16-bit real-mode core that runs a boot sector. It borrows the
+// memory, the registers x86_r[], the flags and x86_alu / x86_cond of the x86-64 core (x86.j). The BIOS is native:
+// INT 10h AH=0Eh prints a character, INT 16h AH=0 reads one, INT 19h / hlt stop the machine. Not yet: shifts, mul/div,
+// 0F xx, protected mode (stages P2 to P5).
+
+char pc_ob[8];
+i64 pc_seg[6];                   // es cs ss ds fs gs: the selectors (real mode: the base is the selector times 16)
+i64 pc_mod; i64 pc_reg; i64 pc_rm; i64 pc_ea; i64 pc_easeg;
+i64 pc_osz;                      // 2, or 4 after the prefix 66
+i64 pc_segov;                    // the segment prefix of this instruction, -1 if none
+i64 pc_halted;
+i64 pc_n;                        // instructions run
+
+i64 pc_lin(i64 s, i64 off) { return ((pc_seg[s] << 4) + (off & 0xffff)) & 0xfffff; }
+
+i64 pc_rd(i64 a, i64 size) {
+    i64 v = 0;
+    for i in 0..size { v = v | (x86_rd8((a + i) & 0xfffff) << (8 * i)); }
+    return v;
+}
+void pc_wr(i64 a, i64 size, i64 v) {
+    for i in 0..size { x86_wr8((a + i) & 0xfffff, (v >> (8 * i)) & 255); }
+}
+
+i64 pc_fetch8() { i64 v = x86_rd8(pc_lin(1, x86_rip)); x86_rip = (x86_rip + 1) & 0xffff; return v; }
+i64 pc_fetch16() { i64 lo = pc_fetch8(); return lo | (pc_fetch8() << 8); }
+i64 pc_imm(i64 size) {
+    if size == 1 { return pc_fetch8(); }
+    if size == 2 { return pc_fetch16(); }
+    i64 lo = pc_fetch16();
+    return lo | (pc_fetch16() << 16);
+}
+
+void pc_push(i64 v, i64 size) {
+    x86_r[4] = (x86_r[4] - size) & 0xffff;
+    pc_wr(pc_lin(2, x86_r[4]), size, v);
+}
+i64 pc_pop(i64 size) {
+    i64 v = pc_rd(pc_lin(2, x86_r[4]), size);
+    x86_r[4] = (x86_r[4] + size) & 0xffff;
+    return v;
+}
+
+// the 16-bit addressing forms of the ModRM byte
+void pc_modrm() {
+    i64 m = pc_fetch8();
+    pc_mod = m >> 6; pc_reg = (m >> 3) & 7; pc_rm = m & 7;
+    if pc_mod == 3 { return; }
+    i64 bx = x86_r[3]; i64 bp = x86_r[5]; i64 si = x86_r[6]; i64 di = x86_r[7];
+    i64 ea = 0; i64 sg = 3; i64 r = pc_rm;
+    if r == 0 { ea = bx + si; } else if r == 1 { ea = bx + di; }
+    else if r == 2 { ea = bp + si; sg = 2; } else if r == 3 { ea = bp + di; sg = 2; }
+    else if r == 4 { ea = si; } else if r == 5 { ea = di; }
+    else if r == 6 { if pc_mod == 0 { ea = pc_fetch16(); } else { ea = bp; sg = 2; } }
+    else { ea = bx; }
+    if pc_mod == 1 { ea = ea + x86_sx(pc_fetch8(), 1); }
+    else if pc_mod == 2 { ea = ea + pc_fetch16(); }
+    pc_ea = ea & 0xffff;
+    pc_easeg = sg;
+    if pc_segov >= 0 { pc_easeg = pc_segov; }
+}
+i64 pc_rm_read(i64 size) {
+    if pc_mod == 3 { return x86_getr(pc_rm, size, 0); }
+    return pc_rd(pc_lin(pc_easeg, pc_ea), size);
+}
+void pc_rm_write(i64 size, i64 v) {
+    if pc_mod == 3 { x86_setr(pc_rm, size, v, 0); return; }
+    pc_wr(pc_lin(pc_easeg, pc_ea), size, v);
+}
+
+void pc_putc(i64 c) { pc_ob[0] = (char)c; Sys::write(1, (void^)@pc_ob[0], 1); }
+
+void pc_int(i64 n) {
+    i64 ah = (x86_r[0] >> 8) & 255;
+    if n == 0x10 && ah == 0x0e { pc_putc(x86_r[0] & 255); return; }
+    if n == 0x16 && ah == 0 {                                       // wait for a key: one byte of the standard input
+        i64 got = Sys::read(0, (void^)@pc_ob[0], 1);
+        i64 k = 0;
+        if got == 1 { k = pc_ob[0] & 255; }
+        x86_r[0] = (x86_r[0] & ~0xffff) | k;
+        return;
+    }
+    if n == 0x19 || n == 0x18 { pc_halted = 1; return; }
+    jerr << "simucli pc: INT " << tohex(n) << " AH=" << tohex(ah) << " is not in the BIOS yet (stage P2)\n";
+    pc_halted = 1; x86_exit_code = 1;
+}
+
+void pc_bad(i64 op) {
+    jerr << "simucli pc: opcode 0x" << tohex(op) << " is not implemented at " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << "\n";
+    pc_halted = 1; x86_exit_code = 1;
+}
+
+void pc_step() {
+    i64 start = x86_rip;
+    pc_segov = -1; pc_osz = 2;
+    i64 rep = 0;
+    i64 op = pc_fetch8();
+    bool more = true;
+    while more {
+        if op == 0x66 { pc_osz = 4; op = pc_fetch8(); }
+        else if op == 0x67 || op == 0xf0 { op = pc_fetch8(); }
+        else if op == 0xf3 || op == 0xf2 { rep = op; op = pc_fetch8(); }
+        else if op == 0x26 { pc_segov = 0; op = pc_fetch8(); }
+        else if op == 0x2e { pc_segov = 1; op = pc_fetch8(); }
+        else if op == 0x36 { pc_segov = 2; op = pc_fetch8(); }
+        else if op == 0x3e { pc_segov = 3; op = pc_fetch8(); }
+        else if op == 0x64 { pc_segov = 4; op = pc_fetch8(); }
+        else if op == 0x65 { pc_segov = 5; op = pc_fetch8(); }
+        else { more = false; }
+    }
+    i64 sz = pc_osz;
+    i64 ds = 3; if pc_segov >= 0 { ds = pc_segov; }
+    if op < 0x40 && (op & 7) < 6 {                                  // add or adc sbb and sub xor cmp
+        i64 g = op >> 3; i64 form = op & 7; i64 size = sz;
+        if (form & 1) == 0 { size = 1; }
+        if form >= 4 {
+            i64 res = x86_alu(g, x86_getr(0, size, 0), pc_imm(size), size);
+            if g != 7 { x86_setr(0, size, res, 0); }
+        } else {
+            pc_modrm();
+            if form < 2 {
+                i64 res = x86_alu(g, pc_rm_read(size), x86_getr(pc_reg, size, 0), size);
+                if g != 7 { pc_rm_write(size, res); }
+            } else {
+                i64 res = x86_alu(g, x86_getr(pc_reg, size, 0), pc_rm_read(size), size);
+                if g != 7 { x86_setr(pc_reg, size, res, 0); }
+            }
+        }
+    }
+    else if op >= 0x40 && op <= 0x4f {                              // inc dec (the carry flag stays)
+        i64 c = x86_cf; i64 r = op & 7;
+        i64 g = 0; if op >= 0x48 { g = 5; }
+        x86_setr(r, sz, x86_alu(g, x86_getr(r, sz, 0), 1, sz), 0);
+        x86_cf = c;
+    }
+    else if op >= 0x50 && op <= 0x57 { pc_push(x86_getr(op & 7, sz, 0), sz); }
+    else if op >= 0x58 && op <= 0x5f { x86_setr(op & 7, sz, pc_pop(sz), 0); }
+    else if op >= 0x70 && op <= 0x7f {
+        i64 d = x86_sx(pc_fetch8(), 1);
+        if x86_cond(op & 15) { x86_rip = (x86_rip + d) & 0xffff; }
+    }
+    else if op == 0x80 || op == 0x81 || op == 0x83 {
+        i64 size = sz; if op == 0x80 { size = 1; }
+        pc_modrm();
+        i64 imm = 0;
+        if op == 0x81 { imm = pc_imm(size); } else { imm = x86_sx(pc_fetch8(), 1); }
+        i64 res = x86_alu(pc_reg, pc_rm_read(size), imm, size);
+        if pc_reg != 7 { pc_rm_write(size, res); }
+    }
+    else if op == 0x84 || op == 0x85 {
+        i64 size = sz; if op == 0x84 { size = 1; }
+        pc_modrm();
+        x86_alu(4, pc_rm_read(size), x86_getr(pc_reg, size, 0), size);
+    }
+    else if op == 0x86 || op == 0x87 {
+        i64 size = sz; if op == 0x86 { size = 1; }
+        pc_modrm();
+        i64 a = pc_rm_read(size); i64 b = x86_getr(pc_reg, size, 0);
+        pc_rm_write(size, b); x86_setr(pc_reg, size, a, 0);
+    }
+    else if op >= 0x88 && op <= 0x8b {
+        i64 size = sz; if (op & 1) == 0 { size = 1; }
+        pc_modrm();
+        if op < 0x8a { pc_rm_write(size, x86_getr(pc_reg, size, 0)); }
+        else { x86_setr(pc_reg, size, pc_rm_read(size), 0); }
+    }
+    else if op == 0x8c { pc_modrm(); pc_rm_write(2, pc_seg[pc_reg % 6]); }
+    else if op == 0x8e { pc_modrm(); pc_seg[pc_reg % 6] = pc_rm_read(2) & 0xffff; }
+    else if op == 0x8d { pc_modrm(); x86_setr(pc_reg, sz, pc_ea, 0); }
+    else if op == 0x90 { }
+    else if op == 0x98 { if sz == 2 { x86_setr(0, 2, x86_sx(x86_r[0], 1), 0); } else { x86_setr(0, 4, x86_sx(x86_r[0], 2), 0); } }
+    else if op == 0x99 { if (x86_r[0] & x86_sign_of(sz)) != 0 { x86_setr(2, sz, -1, 0); } else { x86_setr(2, sz, 0, 0); } }
+    else if op == 0xa4 || op == 0xa5 || op == 0xaa || op == 0xab || op == 0xac || op == 0xad {   // movs stos lods, with rep
+        i64 size = sz; if (op & 1) == 0 { size = 1; }
+        i64 step = size; if x86_df == 1 { step = -size; }
+        bool again = true;
+        while again {
+            if rep != 0 && (x86_r[1] & 0xffff) == 0 { break; }
+            if op == 0xa4 || op == 0xa5 {
+                pc_wr(pc_lin(0, x86_r[7]), size, pc_rd(pc_lin(ds, x86_r[6]), size));
+                x86_r[6] = (x86_r[6] + step) & 0xffff; x86_r[7] = (x86_r[7] + step) & 0xffff;
+            } else if op == 0xaa || op == 0xab {
+                pc_wr(pc_lin(0, x86_r[7]), size, x86_getr(0, size, 0));
+                x86_r[7] = (x86_r[7] + step) & 0xffff;
+            } else {
+                x86_setr(0, size, pc_rd(pc_lin(ds, x86_r[6]), size), 0);
+                x86_r[6] = (x86_r[6] + step) & 0xffff;
+            }
+            if rep == 0 { again = false; } else { x86_r[1] = (x86_r[1] & ~0xffff) | ((x86_r[1] - 1) & 0xffff); }
+        }
+    }
+    else if op == 0xa8 || op == 0xa9 {
+        i64 size = sz; if op == 0xa8 { size = 1; }
+        x86_alu(4, x86_getr(0, size, 0), pc_imm(size), size);
+    }
+    else if op >= 0xb0 && op <= 0xb7 { x86_setr(op & 7, 1, pc_fetch8(), 0); }
+    else if op >= 0xb8 && op <= 0xbf { x86_setr(op & 7, sz, pc_imm(sz), 0); }
+    else if op == 0xc3 { x86_rip = pc_pop(2); }
+    else if op == 0xc6 || op == 0xc7 {
+        i64 size = sz; if op == 0xc6 { size = 1; }
+        pc_modrm();
+        pc_rm_write(size, pc_imm(size));
+    }
+    else if op == 0xcd { pc_int(pc_fetch8()); }
+    else if op == 0xe2 {
+        i64 d = x86_sx(pc_fetch8(), 1);
+        x86_r[1] = (x86_r[1] & ~0xffff) | ((x86_r[1] - 1) & 0xffff);
+        if (x86_r[1] & 0xffff) != 0 { x86_rip = (x86_rip + d) & 0xffff; }
+    }
+    else if op == 0xe3 { i64 d = x86_sx(pc_fetch8(), 1); if (x86_r[1] & 0xffff) == 0 { x86_rip = (x86_rip + d) & 0xffff; } }
+    else if op == 0xe4 || op == 0xec { if op == 0xe4 { pc_fetch8(); } x86_r[0] = (x86_r[0] & ~255) | 255; }
+    else if op == 0xe6 || op == 0xee {                              // out: the serial port 3F8h prints
+        i64 port = x86_r[2] & 0xffff;
+        if op == 0xe6 { port = pc_fetch8(); }
+        if port == 0x3f8 { pc_putc(x86_r[0] & 255); }
+    }
+    else if op == 0xe8 { i64 d = pc_fetch16(); pc_push(x86_rip, 2); x86_rip = (x86_rip + d) & 0xffff; }
+    else if op == 0xe9 { i64 d = pc_fetch16(); x86_rip = (x86_rip + d) & 0xffff; }
+    else if op == 0xea { i64 o = pc_fetch16(); pc_seg[1] = pc_fetch16(); x86_rip = o; }
+    else if op == 0xeb { i64 d = x86_sx(pc_fetch8(), 1); x86_rip = (x86_rip + d) & 0xffff; }
+    else if op == 0xf4 { pc_halted = 1; }
+    else if op == 0xfa || op == 0xfb { }
+    else if op == 0xfc { x86_df = 0; } else if op == 0xfd { x86_df = 1; }
+    else if op == 0xfe || op == 0xff {
+        i64 size = sz; if op == 0xfe { size = 1; }
+        pc_modrm();
+        if pc_reg < 2 {
+            i64 c = x86_cf; i64 g = 0; if pc_reg == 1 { g = 5; }
+            pc_rm_write(size, x86_alu(g, pc_rm_read(size), 1, size));
+            x86_cf = c;
+        } else if pc_reg == 2 && op == 0xff { i64 t = pc_rm_read(2); pc_push(x86_rip, 2); x86_rip = t & 0xffff; }
+        else if pc_reg == 4 && op == 0xff { x86_rip = pc_rm_read(2) & 0xffff; }
+        else if pc_reg == 6 && op == 0xff { pc_push(pc_rm_read(sz), sz); }
+        else { pc_bad(op); x86_rip = start; }
+    }
+    else { pc_bad(op); x86_rip = start; }
+    pc_n += 1;
+}
+
+// load a boot sector (512 bytes, the signature 55 AA) at 0000:7C00 and run it: 0 normal end, 1 a fault, 2 the limit
+i64 pc_boot(String path, i64 limit) {
+    x86_gsize = 1 << 21;
+    x86_gm = (char^)Sys::mmap(x86_gsize);
+    if x86_gm == null { jerr << "simucli: cannot get memory\n"; return 1; }
+    Result<String, Error> pr = Fs::read_bytes(path);
+    if !pr.is_ok() { jerr << "simucli: cannot read " << path << "\n"; return 1; }
+    String f = pr.unwrap();
+    if f.len < 512 || (f[510] & 255) != 0x55 || (f[511] & 255) != 0xaa {
+        jerr << "simucli: " << path << " is not a boot sector (512 bytes ending with 55 AA)\n"; return 1;
+    }
+    for i in 0..512 { x86_gm[0x7c00 + i] = f[i]; }
+    for i in 0..6 { pc_seg[i] = 0; }
+    for i in 0..16 { x86_r[i] = 0; }
+    x86_r[4] = 0x7c00;                                              // sp
+    x86_r[2] = 0x80;                                                // dl: the boot drive
+    x86_rip = 0x7c00;
+    x86_g_min = 1 << 63;
+    x86_exit_code = 0; pc_halted = 0; pc_n = 0;
+    while pc_halted == 0 {
+        if limit > 0 && pc_n >= limit { return 2; }
+        pc_step();
+    }
+    return x86_exit_code;
+}
