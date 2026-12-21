@@ -35,10 +35,16 @@ i64 pc_osz;                      // 2, or 4 after the prefix 66
 i64 pc_segov;                    // the segment prefix of this instruction, -1 if none
 i64 pc_halted;
 i64 pc_trace;                    // SIMUCLI_PCTRACE=1: the address of each instruction on the standard error
+i64 pc_secsize = 512;            // 2048 when the image is a CD (El Torito)
+i64 pc_cd_lba;                   // the first sector of the boot image on the CD (2048 byte sectors)
+i64 pc_boot_drive = 0x80;
+i64 pc_a20;                      // 1: the A20 line is on (addresses above 1 MiB do not wrap)
+i64 pc_kbc_cmd;                  // the keyboard controller: the last command (D1 = write the output port)
+char pc_keys[4096]; i64 pc_nkeys; i64 pc_kpos;   // the keys waiting (a pipe or a file on the standard input is read at the start)
 i64 pc_n;                        // instructions run
 
 i64 pc_lin(i64 s, i64 off) {
-    if pc_pe == 0 { return (pc_sb[s] + (off & 0xffff)) & 0xfffff; }
+    if pc_pe == 0 { return (pc_sb[s] + (off & 0xffff)) & pc_pmask; }
     return (pc_sb[s] + off) & 0xffffffff;
 }
 
@@ -47,7 +53,9 @@ i64 pc_rd(i64 a, i64 size) {
     for i in 0..size { v = v | (x86_rd8((a + i) & pc_pmask) << (8 * i)); }
     return v;
 }
+i64 pc_watch = -1;                // SIMUCLI_PCWATCH=HEXADDRESS: every write to that address is shown on the standard error
 void pc_wr(i64 a, i64 size, i64 v) {
+    if pc_watch >= 0 && a <= pc_watch && pc_watch < a + size { jerr << "write " << tohex(a) << " size " << tohex(size) << " value " << tohex(v) << " at " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << "\n"; }
     for i in 0..size { x86_wr8((a + i) & pc_pmask, (v >> (8 * i)) & 255); }
 }
 
@@ -161,9 +169,17 @@ void pc_out(i64 port, i64 v) {
         }
     }
     else if port == 0x3f8 { pc_putc(v); }
+    else if port == 0x92 { pc_a20 = (v >> 1) & 1; pc_set_pmask(); }
+    else if port == 0x64 { pc_kbc_cmd = v; if v == 0xdd { pc_a20 = 0; pc_set_pmask(); } else if v == 0xdf { pc_a20 = 1; pc_set_pmask(); } }
+    else if port == 0x60 { if pc_kbc_cmd == 0xd1 { pc_a20 = (v >> 1) & 1; pc_set_pmask(); } pc_kbc_cmd = 0; }
+}
+void pc_set_pmask() {
+    if pc_pe == 1 { pc_pmask = 0xffffffff; } else if pc_a20 == 1 { pc_pmask = 0x1fffff; } else { pc_pmask = 0xfffff; }
 }
 i64 pc_in(i64 port) {
     if port == 0x3fd { return 0x60; }
+    if port == 0x92 { return pc_a20 << 1; }
+    if port == 0x64 { return 0; }
     if port == 0x21 { return pc_imr; }
     if port == 0x60 || port == 0x64 || port == 0x71 { return 0; }
     return 255;
@@ -178,9 +194,9 @@ void pc_reg16(i64 r, i64 v) { x86_r[r] = (x86_r[r] & ~0xffff) | (v & 0xffff); }
 
 // copy COUNT sectors from the disk (LBA) to ES:BX style linear address; 0 ok
 i64 pc_disk_read(i64 lba, i64 count, i64 dest) {
-    i64 total = pc_disk.len / 512;
+    i64 total = pc_disk.len / pc_secsize;
     if lba < 0 || lba + count > total { return 1; }
-    for i in 0..count * 512 { x86_wr8((dest + i) & 0xfffff, pc_disk[lba * 512 + i] & 255); }
+    for i in 0..count * pc_secsize { x86_wr8((dest + i) & pc_pmask, pc_disk[lba * pc_secsize + i] & 255); }
     return 0;
 }
 
@@ -198,7 +214,13 @@ void pc_e820() {
 }
 
 void pc_int(i64 n) {
-    if pc_pe == 1 || pc_rd(n * 4, 4) != 0 { pc_deliver(n); return; }              // the guest has its own handler
+    if pc_pe == 1 || pc_rd(n * 4, 4) != 0 { pc_deliver(n); return; }              // the vector table always has an entry in real mode
+    pc_bios(n);
+}
+// the BIOS: every vector of the table points to F000:1000+n; a program that reaches that address calls this and returns as an iret
+// that keeps the flags the BIOS function set (a BIOS function returns with retf 2)
+void pc_bios(i64 n) {
+    if n == 8 { pc_wr(0x46c, 4, pc_rd(0x46c, 4) + 1); pc_isr = 0; return; }       // the timer: the tick counter of the BIOS data area
     i64 ah = (x86_r[0] >> 8) & 255;
     i64 al = x86_r[0] & 255;
     if n == 0x10 {
@@ -227,7 +249,7 @@ void pc_int(i64 n) {
             i64 dap = pc_lin(3, x86_r[6]);
             i64 cnt = pc_rd(dap + 2, 2); i64 off = pc_rd(dap + 4, 2); i64 seg = pc_rd(dap + 6, 2);
             i64 lba = pc_rd(dap + 8, 4);
-            if pc_disk_read(lba, cnt, ((seg << 4) + off) & 0xfffff) != 0 { pc_ah(4); x86_cf = 1; } else { pc_ah(0); }
+            if pc_disk_read(lba, cnt, ((seg << 4) + off) & pc_pmask) != 0 { pc_ah(4); x86_cf = 1; } else { pc_ah(0); }
         }
         else if ah == 0x08 {
             i64 cyls = pc_disk.len / 512 / (16 * 63);
@@ -238,6 +260,18 @@ void pc_int(i64 n) {
             pc_reg16(1, ((mc & 255) << 8) | ((mc >> 2) & 0xc0) | 63);
             pc_reg16(2, (15 << 8) | 1);
         }
+        else if ah == 0x48 {                                         // extended drive parameters at DS:SI
+            i64 at = pc_lin(3, x86_r[6]);
+            for i in 0..30 { x86_wr8(at + i, 0); }
+            pc_wr(at, 2, 30); pc_wr(at + 16, 4, pc_disk.len / pc_secsize); pc_wr(at + 24, 2, pc_secsize);
+            pc_ah(0);
+        }
+        else if ah == 0x4b && al == 1 {                              // El Torito: the status of the boot image, a packet at DS:SI
+            i64 at = pc_lin(3, x86_r[6]);
+            for i in 0..19 { x86_wr8(at + i, 0); }
+            x86_wr8(at, 19); x86_wr8(at + 2, dl); pc_wr(at + 4, 4, pc_cd_lba);
+            pc_ah(0);
+        }
         else if ah == 0x41 { x86_r[3] = (x86_r[3] & ~0xffff) | 0xaa55; pc_ah(0x30); pc_reg16(1, 1); }
         else { pc_ah(1); x86_cf = 1; }
         return;
@@ -245,15 +279,35 @@ void pc_int(i64 n) {
     if n == 0x15 {
         if x86_r[0] == 0xe820 { pc_e820(); return; }
         if ah == 0x88 { pc_reg16(0, 0x3c00); x86_cf = 0; return; }
+        if ah == 0x87 {                                              // copy extended memory: the descriptors at ES:SI, CX words
+            i64 gd = pc_lin(0, x86_r[6]);
+            i64 sb = pc_rd(gd + 0x12, 2) | (x86_rd8(gd + 0x14) << 16) | (x86_rd8(gd + 0x17) << 24);
+            i64 db = pc_rd(gd + 0x1a, 2) | (x86_rd8(gd + 0x1c) << 16) | (x86_rd8(gd + 0x1f) << 24);
+            i64 cnt = (x86_r[1] & 0xffff) * 2;
+            for i in 0..cnt { x86_wr8(db + i, x86_rd8(sb + i)); }
+            pc_ah(0); x86_cf = 0; return;
+        }
+        if ah == 0x24 { pc_ah(0x86); x86_cf = 1; return; }               // A20 support: not known, the guest uses ports 92h and 64h
         pc_ah(0x86); x86_cf = 1; return;
     }
     if n == 0x16 {
-        if ah == 0 {                                                 // wait for a key: one byte of the standard input
-            i64 got = Sys::read(0, (void^)@pc_ob[0], 1);
+        if ah == 0 || ah == 0x10 {                                   // read a key (waits): AL the character, AH the scan code (only the code of Enter is known)
             i64 k = 0;
-            if got == 1 { k = pc_ob[0] & 255; }
-            x86_r[0] = (x86_r[0] & ~0xffff) | k;
-        } else if ah == 1 { x86_zf = 1; }
+            if pc_kpos < pc_nkeys { k = pc_keys[pc_kpos] & 255; pc_kpos += 1; }
+            else {
+                i64 got = Sys::read(0, (void^)@pc_ob[0], 1);
+                if got == 1 { k = pc_ob[0] & 255; }
+            }
+            if k == 10 { k = 13; }
+            i64 sc = 0; if k == 13 { sc = 0x1c; } else if k == 27 { sc = 1; } else if k == 8 || k == 127 { sc = 0x0e; k = 8; }
+            x86_r[0] = (x86_r[0] & ~0xffff) | (sc << 8) | k;
+        } else if ah == 1 || ah == 0x11 {                            // is there a key? ZF = 1: no
+            if pc_kpos < pc_nkeys {
+                i64 k = pc_keys[pc_kpos] & 255; if k == 10 { k = 13; }
+                i64 sc = 0; if k == 13 { sc = 0x1c; }
+                x86_r[0] = (x86_r[0] & ~0xffff) | (sc << 8) | k; x86_zf = 0;
+            } else { x86_zf = 1; }
+        } else if ah == 2 { x86_r[0] = x86_r[0] & ~255; }
         return;
     }
     if n == 0x1a { if ah == 0 { x86_r[0] = 0; pc_reg16(1, 0); pc_reg16(2, 0); } else { x86_cf = 0; } return; }
@@ -282,6 +336,14 @@ i64 pc_shift(i64 g, i64 v, i64 n, i64 size) {
     if g == 4 || g == 6 { r = (v << n) & m; if n <= bits { cf = (v >> (bits - n)) & 1; } else { cf = 0; } }
     else if g == 5 { r = v >> n; cf = (v >> (n - 1)) & 1; }
     else if g == 7 { i64 sv = x86_sx(v, size); r = (sv >> n) & m; cf = (sv >> (n - 1)) & 1; }
+    else if g == 2 || g == 3 {
+        i64 c = x86_cf;
+        for k in 0..n % (bits + 1) {
+            if g == 2 { i64 o = (v >> (bits - 1)) & 1; v = ((v << 1) | c) & m; c = o; }
+            else { i64 o = v & 1; v = (v >> 1) | (c << (bits - 1)); c = o; }
+        }
+        x86_cf = c; return v;
+    }
     else { pc_bad(0xd0 + g); return v; }
     x86_cf = cf; x86_zf = 0; if r == 0 { x86_zf = 1; }
     x86_sf = (r >> (bits - 1)) & 1; x86_of = 0;
@@ -350,7 +412,7 @@ void pc_cr_write(i64 idx, i64 v) {
     if idx == 0 {
         pc_cr[0] = v & 0xffffffff;
         pc_pe = v & 1;
-        if pc_pe == 1 { pc_pmask = 0xffffffff; } else { pc_pmask = 0xfffff; }
+        pc_set_pmask();
         x86_wp = (v >> 16) & 1;
         i64 pg = (v >> 31) & 1;
         if pg == 1 && (pc_efer & 0x100) != 0 && (pc_cr[4] & 0x20) != 0 {
@@ -433,6 +495,14 @@ void pc_bad(i64 op) {
 }
 
 void pc_step() {
+    if pc_pe == 0 && pc_seg[1] == 0xf000 && x86_rip >= 0x1000 && x86_rip < 0x1100 {
+        pc_bios(x86_rip - 0x1000);
+        i64 nip = pc_pop(2); i64 ncs = pc_pop(2); i64 fl = pc_pop(2);
+        x86_rip = nip; pc_setseg(1, ncs);
+        pc_setflags((fl & ~0x8d5) | (pc_flags() & 0x8d5));
+        pc_n += 1;
+        return;
+    }
     i64 start = x86_rip;
     pc_segov = -1; pc_osz = 2; pc_asz = 2; if pc_cs32 == 1 { pc_osz = 4; pc_asz = 4; }
     i64 rep = 0;
@@ -592,17 +662,72 @@ void pc_step() {
         pc_rm_write(size, pc_shift(pc_reg, pc_rm_read(size), n, size));
     }
     else if op == 0xf6 { pc_group3(1); } else if op == 0xf7 { pc_group3(sz); }
-    else if op == 0x9c { pc_push(pc_flags(), 2); } else if op == 0x9d { pc_setflags(pc_pop(2)); }
+    else if op == 0x9c { pc_push(pc_flags(), sz); } else if op == 0x9d { pc_setflags(pc_pop(sz)); }
     else if op >= 0x91 && op <= 0x97 { i64 t = x86_getr(0, sz, 0); x86_setr(0, sz, x86_getr(op & 7, sz, 0), 0); x86_setr(op & 7, sz, t, 0); }
     else if op >= 0xa0 && op <= 0xa3 {
         i64 size = sz; if (op & 1) == 0 { size = 1; }
-        i64 off = pc_fetch16();
+        i64 off = pc_imm(pc_asz);
         if op < 0xa2 { x86_setr(0, size, pc_rd(pc_lin(ds, off), size), 0); } else { pc_wr(pc_lin(ds, off), size, x86_getr(0, size, 0)); }
     }
     else if op == 0xcb { x86_rip = pc_pop(sz) & pc_ipm; pc_setseg(1, pc_pop(sz)); }
     else if op == 0x9a { i64 o = pc_imm(sz); i64 sg = pc_fetch16(); pc_push(pc_seg[1], sz); pc_push(x86_rip, sz); pc_setseg(1, sg); x86_rip = o & pc_ipm; }
     else if op == 0x60 { i64 t = x86_r[4]; for i in 0..8 { if i == 4 { pc_push(t, sz); } else { pc_push(x86_getr(i, sz, 0), sz); } } }
     else if op == 0x61 { for i in 0..8 { i64 j = 7 - i; i64 v = pc_pop(sz); if j != 4 { x86_setr(j, sz, v, 0); } } }
+    else if op == 0x68 { pc_push(pc_imm(sz), sz); }
+    else if op == 0x6a { pc_push(x86_sx(pc_fetch8(), 1) & x86_mask_of(sz), sz); }
+    else if op == 0x8f { pc_modrm(); i64 v = pc_pop(sz); pc_rm_write(sz, v); }
+    else if op == 0xcc { pc_int(3); }
+    else if op == 0x9b { }
+    else if op == 0x06 || op == 0x0e || op == 0x16 || op == 0x1e { pc_push(pc_seg[(op >> 3) & 3], sz); }
+    else if op == 0x07 || op == 0x17 || op == 0x1f { pc_setseg((op >> 3) & 3, pc_pop(sz)); }
+    else if op == 0xf8 { x86_cf = 0; } else if op == 0xf9 { x86_cf = 1; } else if op == 0xf5 { x86_cf = 1 - x86_cf; }
+    else if op == 0xc9 { x86_r[4] = x86_r[5]; x86_r[5] = pc_pop(sz); }                // leave
+    else if op == 0xc2 { i64 n = pc_fetch16(); x86_rip = pc_pop(sz) & pc_ipm; x86_r[4] = (x86_r[4] + n) & pc_spm; }
+    else if op == 0xca { i64 n = pc_fetch16(); x86_rip = pc_pop(sz) & pc_ipm; pc_setseg(1, pc_pop(sz)); x86_r[4] = (x86_r[4] + n) & pc_spm; }
+    else if op == 0xc4 || op == 0xc5 {                                                  // les / lds
+        pc_modrm();
+        i64 at = pc_lin(pc_easeg, pc_ea);
+        x86_setr(pc_reg, sz, pc_rd(at, sz), 0);
+        if op == 0xc4 { pc_setseg(0, pc_rd(at + sz, 2)); } else { pc_setseg(3, pc_rd(at + sz, 2)); }
+    }
+    else if op == 0x9e { i64 a = (x86_r[0] >> 8) & 255; x86_cf = a & 1; x86_pf = (a >> 2) & 1; x86_af = (a >> 4) & 1; x86_zf = (a >> 6) & 1; x86_sf = (a >> 7) & 1; }
+    else if op == 0x9f { pc_ah(x86_cf | 2 | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7)); }
+    else if op == 0xd7 { x86_setr(0, 1, pc_rd(pc_lin(ds, (x86_r[3] + (x86_r[0] & 255)) & am), 1), 0); }      // xlat
+    else if op == 0xe0 || op == 0xe1 {                                                  // loopne / loope
+        i64 d = x86_sx(pc_fetch8(), 1);
+        x86_r[1] = (x86_r[1] & ~am) | ((x86_r[1] - 1) & am);
+        bool go = (x86_r[1] & am) != 0;
+        if op == 0xe0 && x86_zf == 1 { go = false; }
+        if op == 0xe1 && x86_zf == 0 { go = false; }
+        if go { x86_rip = (x86_rip + d) & pc_ipm; }
+    }
+    else if op == 0x69 || op == 0x6b {                                                  // imul r, rm, imm
+        pc_modrm();
+        i64 a = x86_sx(pc_rm_read(sz), sz); i64 b2 = 0;
+        if op == 0x6b { b2 = x86_sx(pc_fetch8(), 1); } else { b2 = x86_sx(pc_imm(sz), sz); }
+        i64 pr = a * b2; i64 t = x86_sx(pr, sz);
+        x86_setr(pc_reg, sz, pr, 0);
+        if pr != t { x86_cf = 1; x86_of = 1; } else { x86_cf = 0; x86_of = 0; }
+    }
+    else if op == 0xa6 || op == 0xa7 || op == 0xae || op == 0xaf {                      // cmps / scas with repe / repne
+        i64 size = sz; if (op & 1) == 0 { size = 1; }
+        i64 step = size; if x86_df == 1 { step = -size; }
+        bool again = true;
+        while again {
+            if rep != 0 && (x86_r[1] & am) == 0 { break; }
+            if op == 0xa6 || op == 0xa7 {
+                x86_alu(7, pc_rd(pc_lin(ds, x86_r[6]), size), pc_rd(pc_lin(0, x86_r[7]), size), size);
+                x86_r[6] = (x86_r[6] + step) & am;
+            } else { x86_alu(7, x86_getr(0, size, 0), pc_rd(pc_lin(0, x86_r[7]), size), size); }
+            x86_r[7] = (x86_r[7] + step) & am;
+            if rep == 0 { again = false; }
+            else {
+                x86_r[1] = (x86_r[1] & ~am) | ((x86_r[1] - 1) & am);
+                if rep == 0xf3 && x86_zf == 0 { again = false; }
+                if rep == 0xf2 && x86_zf == 1 { again = false; }
+            }
+        }
+    }
     else if op == 0x0f {
         i64 o2 = pc_fetch8();
         if o2 >= 0x80 && o2 <= 0x8f { i64 d = x86_sx(pc_imm(sz), sz); if x86_cond(o2 & 15) { x86_rip = (x86_rip + d) & pc_ipm; } }
@@ -613,12 +738,91 @@ void pc_step() {
             if o2 >= 0xbe { v = x86_sx(v, from); }
             x86_setr(pc_reg, sz, v, 0);
         }
+        else if o2 == 0xa0 { pc_push(pc_seg[4], sz); } else if o2 == 0xa8 { pc_push(pc_seg[5], sz); }
+        else if o2 == 0xa1 { pc_setseg(4, pc_pop(sz)); } else if o2 == 0xa9 { pc_setseg(5, pc_pop(sz)); }
+        else if o2 >= 0x90 && o2 <= 0x9f { pc_modrm(); i64 v = 0; if x86_cond(o2 & 15) { v = 1; } pc_rm_write(1, v); }                 // setcc
+        else if o2 >= 0x40 && o2 <= 0x4f { pc_modrm(); i64 v = pc_rm_read(sz); if x86_cond(o2 & 15) { x86_setr(pc_reg, sz, v, 0); } }      // cmovcc
+        else if o2 == 0xaf {                                                                                                           // imul r, rm
+            pc_modrm();
+            i64 pr = x86_sx(x86_getr(pc_reg, sz, 0), sz) * x86_sx(pc_rm_read(sz), sz); i64 t = x86_sx(pr, sz);
+            x86_setr(pc_reg, sz, pr, 0);
+            if pr != t { x86_cf = 1; x86_of = 1; } else { x86_cf = 0; x86_of = 0; }
+        }
+        else if o2 == 0xa3 || o2 == 0xab || o2 == 0xb3 || o2 == 0xbb || o2 == 0xba {                                                   // bt bts btr btc
+            pc_modrm();
+            i64 g = 4; i64 bitv = 0; bool imm = false;
+            if o2 == 0xba { g = pc_reg; bitv = pc_fetch8(); imm = true; }
+            else { bitv = x86_getr(pc_reg, sz, 0); if o2 == 0xab { g = 5; } else if o2 == 0xb3 { g = 6; } else if o2 == 0xbb { g = 7; } }
+            i64 size = sz; i64 pos = 0; i64 old = 0;
+            i64 at = 0;
+            if pc_mod == 3 { pos = bitv & (sz * 8 - 1); old = x86_getr(pc_rm, sz, 0); }
+            else if imm { pos = bitv & (sz * 8 - 1); at = pc_lin(pc_easeg, pc_ea); old = pc_rd(at, sz); }
+            else { i64 sb = x86_sx(bitv, sz); at = pc_lin(pc_easeg, pc_ea + (sb >> 3)); pos = sb & 7; size = 1; old = pc_rd(at, 1); }
+            x86_cf = (old >> pos) & 1;
+            i64 nv = old;
+            if g == 5 { nv = old | (1 << pos); } else if g == 6 { nv = old & ~(1 << pos); } else if g == 7 { nv = old xor (1 << pos); }
+            if g >= 5 { if pc_mod == 3 { x86_setr(pc_rm, sz, nv, 0); } else { pc_wr(at, size, nv); } }
+        }
+        else if o2 == 0xbc || o2 == 0xbd {                                                                                             // bsf bsr
+            pc_modrm();
+            i64 v = pc_rm_read(sz) & x86_mask_of(sz);
+            if v == 0 { x86_zf = 1; } else {
+                x86_zf = 0; i64 k = 0;
+                if o2 == 0xbc { while ((v >> k) & 1) == 0 { k += 1; } } else { k = sz * 8 - 1; while ((v >> k) & 1) == 0 { k -= 1; } }
+                x86_setr(pc_reg, sz, k, 0);
+            }
+        }
+        else if o2 == 0xa4 || o2 == 0xa5 || o2 == 0xac || o2 == 0xad {                                                                 // shld shrd
+            pc_modrm();
+            i64 n = 0; if o2 == 0xa4 || o2 == 0xac { n = pc_fetch8(); } else { n = x86_r[1] & 255; }
+            n = n & 31; i64 bits = sz * 8; i64 m = x86_mask_of(sz);
+            if n != 0 {
+                i64 dst = pc_rm_read(sz) & m; i64 src = x86_getr(pc_reg, sz, 0) & m; i64 r = 0;
+                if o2 <= 0xa5 { r = ((dst << n) | (src >> (bits - n))) & m; x86_cf = (dst >> (bits - n)) & 1; }
+                else { r = ((dst >> n) | (src << (bits - n))) & m; x86_cf = (dst >> (n - 1)) & 1; }
+                pc_rm_write(sz, r);
+                x86_zf = 0; if r == 0 { x86_zf = 1; } x86_sf = (r >> (bits - 1)) & 1;
+            }
+        }
+        else if o2 == 0xb0 || o2 == 0xb1 {                                                                                             // cmpxchg
+            i64 size = sz; if o2 == 0xb0 { size = 1; }
+            pc_modrm();
+            i64 d = pc_rm_read(size);
+            x86_alu(7, x86_getr(0, size, 0), d, size);
+            if x86_zf == 1 { pc_rm_write(size, x86_getr(pc_reg, size, 0)); } else { x86_setr(0, size, d, 0); }
+        }
+        else if o2 == 0xc0 || o2 == 0xc1 {                                                                                             // xadd
+            i64 size = sz; if o2 == 0xc0 { size = 1; }
+            pc_modrm();
+            i64 d = pc_rm_read(size); i64 r = x86_getr(pc_reg, size, 0);
+            pc_rm_write(size, x86_alu(0, d, r, size)); x86_setr(pc_reg, size, d, 0);
+        }
+        else if o2 >= 0xc8 && o2 <= 0xcf {                                                                                             // bswap
+            i64 v = x86_r[o2 & 7] & 0xffffffff;
+            x86_r[o2 & 7] = ((v & 255) << 24) | (((v >> 8) & 255) << 16) | (((v >> 16) & 255) << 8) | ((v >> 24) & 255);
+        }
+        else if o2 == 0x00 {                                                                                                           // sldt str lldt ltr verr verw
+            pc_modrm();
+            if pc_reg == 0 || pc_reg == 1 { pc_rm_write(2, 0); } else if pc_reg == 4 || pc_reg == 5 { x86_zf = 1; }
+        }
+        else if o2 == 0xb2 || o2 == 0xb4 || o2 == 0xb5 {                                                                               // lss lfs lgs
+            pc_modrm();
+            i64 at = pc_lin(pc_easeg, pc_ea);
+            x86_setr(pc_reg, sz, pc_rd(at, sz), 0);
+            i64 sg = 2; if o2 == 0xb4 { sg = 4; } else if o2 == 0xb5 { sg = 5; }
+            pc_setseg(sg, pc_rd(at + sz, 2));
+        }
+        else if o2 == 0xae { pc_modrm(); }
+        else if o2 == 0x1f || o2 == 0x18 || o2 == 0x0d { pc_modrm(); }
+        else if o2 == 0x08 || o2 == 0x09 || o2 == 0x0b { }
         else if o2 == 0x01 {                                         // lgdt / lidt: a 6 byte operand (limit, base)
             pc_modrm();
             i64 at = pc_lin(pc_easeg, pc_ea);
             i64 lim = pc_rd(at, 2); i64 bs = pc_rd(at + 2, 4);
             if pc_reg == 2 { pc_gdt_lim = lim; pc_gdt_base = bs; }
             else if pc_reg == 3 { pc_idt_lim = lim; pc_idt_base = bs; }
+            else if pc_reg == 4 { pc_wr(at, 2, pc_cr[0] & 0xffff); }
+            else if pc_reg == 6 { pc_cr_write(0, (pc_cr[0] & ~15) | (pc_rd(at, 2) & 15)); }
             else { pc_bad(0x0f01); x86_rip = start; }
         }
         else if o2 == 0x20 || o2 == 0x22 {                           // mov r, crN / mov crN, r
@@ -766,27 +970,61 @@ i64 pc_boot(String path, i64 limit) {
     Result<String, Error> pr = Fs::read_bytes(path);
     if !pr.is_ok() { jerr << "simucli: cannot read " << path << "\n"; return 1; }
     String f = pr.unwrap();
-    if f.len < 512 || (f[510] & 255) != 0x55 || (f[511] & 255) != 0xaa {
-        jerr << "simucli: " << path << " is not a boot sector (512 bytes ending with 55 AA)\n"; return 1;
+    pc_nkeys = 0; pc_kpos = 0;
+    if Sys::isatty(0) == 0 {                                          // keys from a pipe or a file: all of them are read now
+        bool more = true;
+        while more && pc_nkeys < 4096 { i64 g = Sys::read(0, (void^)@pc_ob[0], 1); if g == 1 { pc_keys[pc_nkeys] = pc_ob[0]; pc_nkeys += 1; } else { more = false; } }
+    }
+    for i in 0..256 { pc_wr(i * 4, 2, 0x1000 + i); pc_wr(i * 4 + 2, 2, 0xf000); }
+    pc_wr(0x400, 2, 0x3f8); pc_wr(0x410, 2, 0x21); pc_wr(0x413, 2, 640); pc_wr(0x449, 1, 3); pc_wr(0x44a, 2, 80); pc_wr(0x484, 1, 24);
+    i64 load_at = 0x7c00;
+    pc_secsize = 512; pc_boot_drive = 0x80; pc_cd_lba = 0;
+    bool iso = f.len > 18 * 2048 && f[16 * 2048 + 1] == 'C' && f[16 * 2048 + 2] == 'D' && f[16 * 2048 + 3] == '0' && f[16 * 2048 + 4] == '0' && f[16 * 2048 + 5] == '1'
+        && f[17 * 2048 + 1] == 'C' && f[17 * 2048 + 7] == 'E' && f[17 * 2048 + 8] == 'L' && f[17 * 2048 + 10] == 'T';
+    i64 nbytes = 512;
+    if iso {                                                         // El Torito: the default entry of the boot catalog, no emulation
+        i64 cat = 0;
+        for i in 0..4 { cat = cat | ((f[17 * 2048 + 0x47 + i] & 255) << (8 * i)); }
+        i64 e = cat * 2048 + 32;
+        if cat <= 0 || e + 32 > f.len || (f[e] & 255) != 0x88 { jerr << "simucli: " << path << " is a CD without a boot entry (BIOS)\n"; return 1; }
+        i64 seg = (f[e + 2] & 255) | ((f[e + 3] & 255) << 8);
+        i64 cnt = (f[e + 6] & 255) | ((f[e + 7] & 255) << 8);
+        i64 rba = 0;
+        for i in 0..4 { rba = rba | ((f[e + 8 + i] & 255) << (8 * i)); }
+        if seg != 0 { load_at = seg << 4; }
+        if cnt < 1 { cnt = 1; }
+        nbytes = cnt * 512;
+        pc_secsize = 2048; pc_boot_drive = 0xe0; pc_cd_lba = rba;
+        if rba * 2048 + nbytes > f.len { jerr << "simucli: the boot image of " << path << " is outside the file\n"; return 1; }
+        for i in 0..nbytes { x86_gm[load_at + i] = f[rba * 2048 + i]; }
+    } else {
+        if f.len < 512 || (f[510] & 255) != 0x55 || (f[511] & 255) != 0xaa {
+            jerr << "simucli: " << path << " is not a boot sector (512 bytes ending with 55 AA) and not a CD with a boot entry\n"; return 1;
+        }
+        for i in 0..512 { x86_gm[load_at + i] = f[i]; }
     }
     pc_disk = f;
-    for i in 0..512 { x86_gm[0x7c00 + i] = f[i]; }
     for i in 0..6 { pc_seg[i] = 0; pc_sb[i] = 0; }
     pc_pe = 0; pc_cs32 = 0; pc_ss32 = 0; pc_ipm = 0xffff; pc_spm = 0xffff; pc_pmask = 0xfffff;
     for i in 0..5 { pc_cr[i] = 0; }
     for i in 0..16 { x86_r[i] = 0; }
     x86_r[4] = 0x7c00;                                              // sp
-    x86_r[2] = 0x80;                                                // dl: the boot drive
-    x86_rip = 0x7c00;
+    x86_r[2] = pc_boot_drive;                                       // dl: the boot drive
+    x86_rip = load_at & 0xffff; pc_seg[1] = (load_at >> 4) & 0xf000; pc_sb[1] = pc_seg[1] << 4;
     x86_g_min = 1 << 63;
     x86_exit_code = 0; pc_halted = 0; pc_n = 0;
     x86_cpl = 0; x86_wp = 0; x86_nxe = 0; x86_pse = 0; x86_gsbase = 0; pc_tr_base = 0; pc_kgs = 0;
     x86_running = 1; x86_pg = 0; x86_pf_flag = 0; pc_lma = 0; pc_cs64 = 0; pc_efer = 0;
+    switch Env::get("SIMUCLI_PCWATCH") { Option::Some(v): { if v.len > 0 { i64 w = 0; for i in 0..v.len { i64 c = v[i]; i64 d = 0; if c >= 48 && c <= 57 { d = c - 48; } else if c >= 97 && c <= 102 { d = c - 87; } w = w * 16 + d; } pc_watch = w; } } Option::None: { } }
     switch Env::get("SIMUCLI_PCTRACE") { Option::Some(v): { if v.len > 0 { pc_trace = 1; x86_trace = 1; } } Option::None: { } }
     pc_if = 0; pc_hlt = 0; pc_imr = 0; pc_isr = 0; pc_irq0 = 0; pc_pit_on = 0; pc_printed = 0;
     while pc_halted == 0 {
         if limit > 0 && pc_n >= limit { return 2; }
-        if pc_trace == 1 { jerr << "pc " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << " cs64=" << tohex(pc_cs64) << "\n"; }
+        if pc_trace == 1 {
+            String hx = "0123456789abcdef"; String bs = ""; i64 la = pc_lin(1, x86_rip);
+            for k in 0..8 { i64 b0 = x86_rd8(la + k); bs = bs + hx.slice(b0 >> 4, (b0 >> 4) + 1) + hx.slice(b0 & 15, (b0 & 15) + 1) + " "; }
+            jerr << "pc " << tohex(pc_seg[1]) << ":" << tohex(x86_rip) << " (" << tohex(la) << ") " << bs << " ax=" << tohex(x86_r[0] & 0xffffffff) << " bx=" << tohex(x86_r[3] & 0xffffffff) << " cx=" << tohex(x86_r[1] & 0xffffffff) << " dx=" << tohex(x86_r[2] & 0xffffffff) << " si=" << tohex(x86_r[6] & 0xffffffff) << " di=" << tohex(x86_r[7] & 0xffffffff) << " bp=" << tohex(x86_r[5] & 0xffffffff) << " sp=" << tohex(x86_r[4]) << " pe=" << tohex(pc_pe) << "\n";
+        }
         pc_tick();
         if pc_hlt == 1 {
             if pc_pit_on == 1 && pc_if == 1 { if pc_pit_next > pc_n { pc_n = pc_pit_next; } }    // sleep until the next tick

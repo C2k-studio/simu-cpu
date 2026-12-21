@@ -33,5 +33,7 @@ no segments, no paging, no interrupts). Every stage below ends with a test in te
 
 * P5b done (2026-12-21): page rights (R/W with CR0.WP, U/S, NX with EFER.NXE) in x86_xlate; CPL from CS; ltr + TSS (RSP0, IST), a stack switch on an interrupt from ring 3; the DPL of an INT gate (#GP); #GP(0) for privileged instructions at ring 3; swapgs, GS base and KERNEL_GS_BASE; 32-bit (2 level) paging with 4 MiB pages; the first fault of an instruction counts and the registers are given back, so the instruction can run again (tests/mk_boot6.py). The SSE instructions go through the same translation (x86_rd / x86_wr): the worry in the first text of P5 was wrong; only the Linux system call emulation and the loader touch the memory directly.
 
+* P6 in progress (2026-12-21): El Torito boot, INT 13h CD (2048 byte sectors), A20, INT 15h AH=87, IVT with BIOS stubs at F000:10nn (a guest chains to them), BDA, key buffer; many 16/32 bit instructions. The Alpine CD reaches the ISOLINUX prompt `boot:`; after Enter it loops (not understood yet; use SIMUCLI_PCTRACE=1). Test: tests/mk_iso1.py (a tiny CD).
+
 ## Next
 P6 disk + ISO (El Torito), then P3 rest: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).

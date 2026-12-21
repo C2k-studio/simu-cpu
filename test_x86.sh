@@ -57,5 +57,8 @@ python3 tests/mk_boot5.py "$T/boot5.bin"
 # stage P5b: ring 3, a TSS stack switch, page rights (read only, supervisor, no-execute), #GP at ring 3
 python3 tests/mk_boot6.py "$T/boot6.bin"
 [ "$("$S" pc "$T/boot6.bin" 2>&1)" = "ABCDG" ] || fail "pc: the ring 3 test does not show ABCDG"
+# stage P6: a CD (ISO 9660 + El Torito, no emulation) boots; INT 13h reads 2048 byte sectors
+python3 tests/mk_iso1.py "$T/iso1.iso"
+[ "$("$S" pc "$T/iso1.iso" 2>&1)" = "CDOK" ] || fail "pc: the El Torito CD test does not show CDOK"
 echo "passed $ok, failed $bad"; [ $bad = 0 ]
 echo "simucli x86-64 tests: ok"
