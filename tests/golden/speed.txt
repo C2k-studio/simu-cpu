@@ -1,0 +1,5 @@
+# baseline of 2026-12-21 (tests/all.sh): the time for a fixed number of instructions on the phone, big core free; compare after every restructure step (within 5 %)
+x86-64 user mode core: 20000000 instructions in 1360 ms  (14.7 million instructions a second)  [kit bench/linux/fib]
+ARM64 core:            20000000 instructions in  856 ms  (23.4 million instructions a second)  [tools/bench/fib.jex]
+PC core (the Alpine CD to the ISOLINUX prompt and after): 10000000 instructions in 1634 ms (6.1 million instructions a second)
+kit through simucli (every 7th program): Linux 52 passed / 6 different, Windows 52 passed / 0 different
