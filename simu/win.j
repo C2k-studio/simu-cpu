@@ -223,7 +223,17 @@ i64 win_cmdline() {
         if n + a.len + 4 > 32000 { break; }
         x86_wr(at + 2 * n, 2, ' '); n += 1;
         x86_wr(at + 2 * n, 2, '"'); n += 1;
-        for k = 0 < a.len; k++ { x86_wr(at + 2 * n, 2, a[k] & 255); n += 1; }
+        i64 bs = 0;
+        for k = 0 < a.len; k++ {
+            i64 ch = a[k] & 255;
+            if ch == 92 { bs += 1; }
+            else {
+                if ch == '"' { for q = 0 < bs + 1; q++ { x86_wr(at + 2 * n, 2, 92); n += 1; } }
+                bs = 0;
+            }
+            if ch == 92 { x86_wr(at + 2 * n, 2, 92); n += 1; } else { x86_wr(at + 2 * n, 2, ch); n += 1; }
+        }
+        for q = 0 < bs; q++ { x86_wr(at + 2 * n, 2, 92); n += 1; }
         x86_wr(at + 2 * n, 2, '"'); n += 1;
     }
     x86_wr(at + 2 * n, 2, 0);
