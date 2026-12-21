@@ -29,7 +29,6 @@ String read_text_line(bool hidden) {
 #import "s86_dis"                 // the disassembler of /step on x86-64
 #import "machine"                // the machine profiles: machine list | info | use (machine/*.machine)
 #import "s86_px"                  // the prompt over the x86-64 core and siwin
-#import "program"                   // the standard command layer: one table of functions for every kind of program (R1)
 
 String s86_version() { return "0.6.16"; }
 
@@ -514,6 +513,7 @@ String m_source;                 // what the person loaded
 String m_elf;                    // the program that runs (built from the source when it is a .jex)
 bool m_built;                    // m_elf was made by us and is deleted at the end
 bool m_loaded;
+#import "program"                   // the standard command layer: one table of functions for every kind of program (R1)
 String[] m_args;
 
 String temp_folder() {
@@ -892,6 +892,16 @@ bool open_program(String name) {
     m_loaded = false;
     m_source = path + "";
     m_elf = path + "";
+    String path2 = path + "";
+    bool is_src = path.ends_with(".jex") || path.ends_with(".jk");
+    if !is_src { is_src = is_c_source(path2); }
+    if !is_src {          // a boot sector or a boot CD of a PC: the content tells (docs/plan-simucli-refactor.md 2b)
+        Result<String, Error> pcr = Fs::read_bytes(path + "");
+        if pcr.is_ok() {
+            String pcf = pcr.unwrap();
+            if pc_kind_of(pcf) != 0 { px_on = false; m_loaded = pcp_open(path + ""); return m_loaded; }
+        }
+    }
     if is_c_source(path + "") {
         String built = cc_build(path + "");
         if built.len == 0 { return false; }
@@ -955,6 +965,7 @@ bool open_loaded() {
     String path = m_source + "";
     if m_args.len == 0 { m_args.push(path + ""); }
     px_on = false;
+    pc_on = false;
     if px_is(m_elf + "") { m_loaded = px_open(m_elf + "", m_args); return m_loaded; }
     bool ok = false;
     i64 ram = number_of(cfg("ram"), @ok);
@@ -973,13 +984,9 @@ bool told(String why) {
     return false;
 }
 
-void say_loaded() {
-    if px_on {
-        String kind = "an x86-64 Linux program";
-        if px_windows() { kind = "a Windows program (siwin)"; }
-        jout << "loaded " << m_source << ": " << kind << ", starts at 0x" << tohex(x86_rip) << "\n";
-        return;
-    }
+void say_loaded() { Program^ p = prog_now(); p^.describe(); }
+
+void arm64_describe() {
     String what = "a Linux ARM64 program";
     if Simu::board() { what = "a bare ARM64 program on the empty machine (RAM " + cfg("ram") + " MB)"; }
     jout << "loaded " << m_source << ": " << what << ", starts at " << num_text(Simu::pc()) << "\n";
@@ -1004,21 +1011,9 @@ void report() {
 }
 
 // run until the program ends, a break point or the limit; false: it stopped before the end
-bool go_run() {
-    if px_on {
-        if px_ended() { jout << "the program has ended; /reset starts it again\n"; return true; }
-        bool okp = false;
-        i64 lim = number_of(cfg("limit"), @okp);
-        i64 t1 = Time::now_ms();
-        flush_out();
-        i64 wy = px_run(lim);
-        i64 ms1 = Time::now_ms() - t1;
-        if wy == 1 { jout << "\n[stopped at the break point 0x" << tohex(x86_rip) << " after " << x86_icount << " instructions]\n"; return false; }
-        if wy == 3 { jout << "\n[stopped with Ctrl-C]\n"; return false; }
-        if wy == 2 { jout << "\n[stopped: the limit of " << lim << " instructions (/set limit 0 for none)]\n"; return false; }
-        jout << dim("[ended with the code " + stg(x86_exit_code) + ": " + stg(x86_icount) + " instructions, " + stg(ms1) + " ms]") << "\n";
-        return true;
-    }
+bool go_run() { Program^ p = prog_now(); return p^.run(); }
+
+bool arm64_go_run() {
     if Simu::ended() { jout << "the program has ended; /reset starts it again\n"; return true; }
     bool ok = false;
     i64 limit = number_of(cfg("limit"), @ok);
@@ -1036,7 +1031,9 @@ bool go_run() {
 }
 
 // the memory map of the empty machine: where the RAM and the devices are (the numbers are the ones of the engine, simu-arm64/simu.j)
-void show_map() {
+void show_map() { Program^ p = prog_now(); p^.map(); }
+
+void arm64_map() {
     i64 mb = 64;
     String cr = cfg("ram");
     if cr.len > 0 { i64 v = cr.to_int(); if v > 0 { mb = v; } }
@@ -1070,8 +1067,9 @@ void arm64_regs() {
 
 String word_hex(i64 w) { String f = Simu::hex(w); return f.slice(8, 16); }
 
-void do_steps(i64 n) {
-    if px_on { px_steps(n); return; }
+void do_steps(i64 n) { Program^ p = prog_now(); p^.steps(n); }
+
+void arm64_steps(i64 n) {
     i64 old[32];
     for k in 0..n {
         if Simu::ended() { jout << "the program has ended; /reset starts it again\n"; return; }
@@ -1114,15 +1112,25 @@ void arm64_mem(i64 a, i64 n) {
     }
 }
 
+void arm64_brk(String[] w) {
+    if w.len > 1 && w[1] == "off" { Simu::clear_breaks(); jout << "no break points\n"; return; }
+    if w.len < 2 { for i in 0..Simu::breaks() { jout << num_text(Simu::break_at(i)) << "\n"; } if Simu::breaks() == 0 { jout << "/break ADDRESS\n"; } return; }
+    bool ok = false;
+    i64 a = number_of(w[1] + "", @ok);
+    if !ok { jout << "/break ADDRESS    /break 0x40000040\n"; return; }
+    Simu::add_break(a);
+    jout << "break point " << num_text(a) << "\n";
+}
+
+bool arm64_reset() { return told(Simu::reload()); }
+
 void info() {
     if !m_loaded { jout << "nothing is loaded: /load FILE, or /demo\n"; return; }
-    if px_on {
-        jout << m_source << ": an x86-64 program" << "\n";
-        jout << "now at 0x" << tohex(x86_rip) << ", " << x86_icount << " instructions run\n";
-        if px_ended() { jout << "it has ended (code " << x86_exit_code << "); /reset starts again\n"; }
-        for i in 0..px_nbreak { jout << "break point 0x" << tohex(px_break[i]) << "\n"; }
-        return;
-    }
+    Program^ p = prog_now();
+    p^.info();
+}
+
+void arm64_info() {
     String what = "a Linux ARM64 program";
     if Simu::board() { what = "a bare program on the empty machine"; }
     jout << m_source << ": " << what << "\n";
@@ -1631,7 +1639,7 @@ bool command(String line) {
     else if c == "pwd" { jout << current_folder() << "\n"; }
     else if c == "demo" { m_boot = false; if open_demo() { say_loaded(); jout << "now try  /step 3  or  /run\n"; } }
     else if c == "run" { if need() { go_run(); } }
-    else if c == "reset" { if need() && px_on { m_loaded = px_open(px_path + "", px_args); if m_loaded { say_loaded(); } } else if need() { m_loaded = told(Simu::reload()); if m_loaded { say_loaded(); } } }
+    else if c == "reset" { if need() { Program^ p = prog_now(); m_loaded = p^.reset(); if m_loaded { say_loaded(); } } }
     else if c == "step" || c == "s" {
         if need() {
             i64 n = 1;
@@ -1653,27 +1661,10 @@ bool command(String line) {
             show_mem(a, n);
         }
     }
-    else if c == "break" {
-        if px_on {
-            if w.len > 1 && w[1] == "off" { px_nbreak = 0; jout << "no break points\n"; return true; }
-            if w.len < 2 { for i in 0..px_nbreak { jout << "0x" << tohex(px_break[i]) << "\n"; } if px_nbreak == 0 { jout << "/break ADDRESS\n"; } return true; }
-            bool okx = false;
-            i64 ax = number_of(w[1] + "", @okx);
-            if !okx { jout << "/break ADDRESS    /break 0x401000\n"; return true; }
-            if px_nbreak < 32 { px_break[px_nbreak] = ax; px_nbreak += 1; }
-            jout << "break point 0x" << tohex(ax) << "\n";
-            return true;
-        }
-        if w.len > 1 && w[1] == "off" { Simu::clear_breaks(); jout << "no break points\n"; return true; }
-        if w.len < 2 { for i in 0..Simu::breaks() { jout << num_text(Simu::break_at(i)) << "\n"; } if Simu::breaks() == 0 { jout << "/break ADDRESS\n"; } return true; }
-        bool ok = false;
-        i64 a = number_of(w[1] + "", @ok);
-        if !ok { jout << "/break ADDRESS    /break 0x40000040\n"; return true; }
-        Simu::add_break(a);
-        jout << "break point " << num_text(a) << "\n";
-    }
+    else if c == "break" { Program^ p = prog_now(); p^.brk(w); }
     else if c == "stats" {
-        if need() {
+        if need() && (px_on || pc_on) { not_for_kind("/stats", "it counts the kinds of instructions of an ARM64 program; /run shows the number of instructions of this kind"); }
+        else if need() {
             if Simu::ended() { m_loaded = told(Simu::reload()); }
             Simu::count_kinds(true);
             go_run();
@@ -1998,6 +1989,7 @@ i64 main() {
     siwin_personality.init();
     prog_arm64.init();
     prog_x86.init();
+    prog_pc.init();
     x86_set_os(@siwin_personality);                       // the Windows layer and the x86-64 core meet only here (simu-core/simu-guest.j)
     host_name = "simucli";                          // the engine writes its messages with this name and reads its options from SIMUCLI_NAME (simu-core/host.j)
     host_env = "SIMUCLI_";

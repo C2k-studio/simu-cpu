@@ -1,0 +1,17 @@
+simucli> loaded /data/data/com.termux/files/home/Jcmp/_out/x86kit/win/t114_struct_ctor.exe: a Windows program (siwin), starts at 0x42f474
+simucli> /data/data/com.termux/files/home/Jcmp/_out/x86kit/win/t114_struct_ctor.exe: a Windows program (siwin)
+now at 0x42f474, 0 instructions run
+simucli> 0x000000000042f474  b8 00 00 40 01                mov eax, 0x1400000
+     rax=0x1400000
+0x000000000042f479  48 89 20                      mov qword [rax], rsp
+simucli> rax 0x0000000001400000  rcx 0x0000000000000000  
+rdx 0x0000000000000000  rbx 0x0000000000000000  
+rsp 0x000000007fffeff8  rbp 0x0000000000000000  
+rsi 0x0000000000000000  rdi 0x0000000000000000  
+r8  0x0000000000000000  r9  0x0000000000000000  
+r10 0x0000000000000000  r11 0x0000000000000000  
+r12 0x0000000000000000  r13 0x0000000000000000  
+r14 0x0000000000000000  r15 0x0000000000000000  
+rip 0x000000000042f47c   flags C=0 Z=0 S=0 O=0 P=0
+simucli> [ended with the code 67: 151397 instructions, N ms]
+simucli> 

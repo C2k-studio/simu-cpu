@@ -1,0 +1,12 @@
+simucli> loaded _out/all/iso1.iso: a PC boot CD (El Torito) (real mode), starts at 0000:7c00
+simucli> _out/all/iso1.iso: a PC boot CD (El Torito)
+now at 0000:7c00 (linear 0x7c00), 0 instructions run, real mode
+simucli> eax 0x00000000    ecx 0x00000000    
+edx 0x000000e0    ebx 0x00000000    
+esp 0x00007c00    ebp 0x00000000    
+esi 0x00000000    edi 0x00000000    
+cs:ip 0000:7c00   flags 0x2   real mode
+es 0000  ss 0000  ds 0000  fs 0000  gs 0000
+simucli> CDOK
+[ended with the code 0: 24 instructions, N ms]
+simucli> 

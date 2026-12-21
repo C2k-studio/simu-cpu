@@ -1,0 +1,43 @@
+simucli> // the demo of simucli: a program for a machine without an operating system
+#target virt {
+    entry 0x40000000;
+    ram 0x40100000 1M;
+    stack 64K;
+    console 0x09000000;
+    exit 0x09100000;
+}
+#import <stdlib>
+
+fnv main() {
+    jout << "hello from an empty machine\n";
+    int sum = 0;
+    for i in 1..11 { sum += i; }
+    jout << "1 + 2 + ... + 10 = " << sum << "\n";
+}
+
+simucli: cannot run the compiler jexcmp (install jexcmp, or /set compiler PATH)
+simucli> nothing is loaded: /load FILE, or /demo
+simucli> nothing is loaded: /load FILE, or /demo
+simucli> nothing is loaded: /load FILE, or /demo
+simucli> nothing is loaded: /load FILE, or /demo
+simucli> the memory map of the empty machine (ARM64; the program starts at EL1):
+  address       what
+  0x09000000    serial port: 0x00 data (write a byte to print, read one to receive), 0x18 flags (bit 4 nothing to read, bit 7 sent)
+  0x09100000    exit device: write the exit code here and the machine stops
+  0x0A000000    disk: 0x00 command (1 read, 2 write), 0x08 sector, 0x10 memory address, 0x18 count, 0x20 status, 0x28 size in sectors
+  0x0B000000    screen: 0x00 picture address, 0x08 width, 0x10 height, 0x18 show (flush), 0x20 keyboard, 0x28 minimize
+  0x0C000000    touch and time: 0x00 touch number, 0x08 x, 0x10 y, 0x18 state, 0x20 id, 0x28 ask, 0x30 home key, 0x38 RAM in MB, 0x40 sleep (ms)
+  0x0D000000    host services (none in this engine)
+  0x0E000000    accelerator (register 0 reads 1)
+  0x40000000    RAM, 64 MB (change it with /set ram N); the program is loaded here
+the timer is not here: it is the system registers (cntv_ctl_el0, cntv_cval_el0, cntvct_el0). The numbers 0x09000000 and 0x40000000 are those of
+the board `virt` of qemu; the others are this machine's own. An unlisted address is an error: the machine says where it was.
+simucli> break point 0x40000b70
+simucli> 0x40000b70
+simucli> nothing is loaded: /load FILE, or /demo
+simucli> nothing is loaded: /load FILE, or /demo
+simucli> no break points
+simucli> nothing is loaded: /load FILE, or /demo
+simucli> nothing is loaded: /load FILE, or /demo
+nothing is loaded: /load FILE, or /demo
+simucli> 

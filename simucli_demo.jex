@@ -1,0 +1,16 @@
+// the demo of simucli: a program for a machine without an operating system
+#target virt {
+    entry 0x40000000;
+    ram 0x40100000 1M;
+    stack 64K;
+    console 0x09000000;
+    exit 0x09100000;
+}
+#import <stdlib>
+
+fnv main() {
+    jout << "hello from an empty machine\n";
+    int sum = 0;
+    for i in 1..11 { sum += i; }
+    jout << "1 + 2 + ... + 10 = " << sum << "\n";
+}

@@ -963,7 +963,11 @@ void pc_step64() {
 }
 
 // load a boot sector (512 bytes, the signature 55 AA) at 0000:7C00 and run it: 0 normal end, 1 a fault, 2 the limit
-i64 pc_boot(String path, i64 limit) {
+// loads a boot sector or a CD (El Torito) into the memory and sets the machine at its first instruction; 0 is good, 1 (with a message) is not.
+// read_keys: the keys that the program reads are taken from the standard input NOW when it is a pipe or a file (the command line); the prompt says false (the keys are the prompt's).
+i64 pc_is_cd;                     // 1 when the image that was opened is a CD (El Torito), 0 for a boot sector
+
+i64 pc_open(String path, bool read_keys) {
     x86_gsize = 1 << 26;                                            // 64 MiB of RAM (only what is touched takes memory)
     x86_gm = (char^)Sys::mmap(x86_gsize);
     if x86_gm == null { jerr << host_prefix() << "cannot get memory\n"; return 1; }
@@ -971,7 +975,7 @@ i64 pc_boot(String path, i64 limit) {
     if !pr.is_ok() { jerr << host_prefix() << "cannot read " << path << "\n"; return 1; }
     String f = pr.unwrap();
     pc_nkeys = 0; pc_kpos = 0;
-    if Sys::isatty(0) == 0 {                                          // keys from a pipe or a file: all of them are read now
+    if read_keys && Sys::isatty(0) == 0 {                                          // keys from a pipe or a file: all of them are read now
         bool more = true;
         while more && pc_nkeys < 4096 { i64 g = Sys::read(0, (void^)@pc_ob[0], 1); if g == 1 { pc_keys[pc_nkeys] = pc_ob[0]; pc_nkeys += 1; } else { more = false; } }
     }
@@ -979,9 +983,11 @@ i64 pc_boot(String path, i64 limit) {
     pc_wr(0x400, 2, 0x3f8); pc_wr(0x410, 2, 0x21); pc_wr(0x413, 2, 640); pc_wr(0x449, 1, 3); pc_wr(0x44a, 2, 80); pc_wr(0x484, 1, 24);
     i64 load_at = 0x7c00;
     pc_secsize = 512; pc_boot_drive = 0x80; pc_cd_lba = 0;
+    pc_is_cd = 0;
     bool iso = f.len > 18 * 2048 && f[16 * 2048 + 1] == 'C' && f[16 * 2048 + 2] == 'D' && f[16 * 2048 + 3] == '0' && f[16 * 2048 + 4] == '0' && f[16 * 2048 + 5] == '1'
         && f[17 * 2048 + 1] == 'C' && f[17 * 2048 + 7] == 'E' && f[17 * 2048 + 8] == 'L' && f[17 * 2048 + 10] == 'T';
     i64 nbytes = 512;
+    if iso { pc_is_cd = 1; }
     if iso {                                                         // El Torito: the default entry of the boot catalog, no emulation
         i64 cat = 0;
         for i in 0..4 { cat = cat | ((f[17 * 2048 + 0x47 + i] & 255) << (8 * i)); }
@@ -1018,8 +1024,14 @@ i64 pc_boot(String path, i64 limit) {
     switch host_option("PCWATCH") { Option::Some(v): { if v.len > 0 { i64 w = 0; for i in 0..v.len { i64 c = v[i]; i64 d = 0; if c >= 48 && c <= 57 { d = c - 48; } else if c >= 97 && c <= 102 { d = c - 87; } w = w * 16 + d; } pc_watch = w; } } Option::None: { } }
     switch host_option("PCTRACE") { Option::Some(v): { if v.len > 0 { pc_trace = 1; x86_trace = 1; } } Option::None: { } }
     pc_if = 0; pc_hlt = 0; pc_imr = 0; pc_isr = 0; pc_irq0 = 0; pc_pit_on = 0; pc_printed = 0;
-    while pc_halted == 0 {
-        if limit > 0 && pc_n >= limit { return 2; }
+    return 0;
+}
+
+// true when the machine has stopped (HLT with no way out, or a fault)
+bool pc_ended() { return pc_halted != 0; }
+
+// one step of the machine: the clock, then one instruction (the body of the loop of pc_boot)
+void pc_one() {
         if pc_trace == 1 {
             String hx = "0123456789abcdef"; String bs = ""; i64 la = pc_lin(1, x86_rip);
             for k in 0..8 { i64 b0 = x86_rd8(la + k); bs = bs + hx.slice(b0 >> 4, (b0 >> 4) + 1) + hx.slice(b0 & 15, (b0 & 15) + 1) + " "; }
@@ -1030,7 +1042,25 @@ i64 pc_boot(String path, i64 limit) {
             if pc_pit_on == 1 && pc_if == 1 { if pc_pit_next > pc_n { pc_n = pc_pit_next; } }    // sleep until the next tick
             else { pc_halted = 1; }
         } else if pc_cs64 == 1 { pc_step64(); } else { pc_step(); }
+}
+
+// the whole run from the command line: open, run to the end (or the limit), show the screen
+i64 pc_boot(String path, i64 limit) {
+    if pc_open(path, true) != 0 { return 1; }
+    while pc_halted == 0 {
+        if limit > 0 && pc_n >= limit { return 2; }
+        pc_one();
     }
     pc_vga_dump();
     return x86_exit_code;
+}
+
+// 1 when the bytes are a CD with a boot entry (El Torito), 2 when they are a boot sector (512 bytes or more, ending 55 AA, and not a program of another kind), else 0
+i64 pc_kind_of(String f) {
+    if f.len > 18 * 2048 && f[16 * 2048 + 1] == 'C' && f[16 * 2048 + 2] == 'D' && f[16 * 2048 + 3] == '0' && f[16 * 2048 + 4] == '0' && f[16 * 2048 + 5] == '1'
+        && f[17 * 2048 + 1] == 'C' && f[17 * 2048 + 7] == 'E' && f[17 * 2048 + 8] == 'L' && f[17 * 2048 + 10] == 'T' { return 1; }
+    if f.len < 512 || (f[510] & 255) != 0x55 || (f[511] & 255) != 0xaa { return 0; }
+    if (f[0] & 255) == 0x7f && f[1] == 'E' && f[2] == 'L' && f[3] == 'F' { return 0; }          // an ELF program
+    if f[0] == 'M' && f[1] == 'Z' { return 0; }                                                   // a Windows program
+    return 2;
 }

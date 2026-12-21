@@ -122,3 +122,16 @@ License: [Mozilla Public License 2.0](LICENSE).
 
 ## Windows programs (a small wine of our own)
 `simucli run prog.exe` runs a 64-bit Windows program on the x86-64 core. The file is read as a PE file; its import table says which functions of `kernel32.dll` it calls, and simucli answers each one itself (no DLL is loaded): `ExitProcess`, `GetStdHandle`, `WriteFile`, `ReadFile`, `GetLastError`, `VirtualAlloc`, `VirtualFree`. A call to any other function stops the program and names it. Only programs whose image base is below 512 MB load (relocation is not done yet). `tests/make_pe.py OUT MESSAGE EXITCODE` writes a small program for trying it. This part is the file `simu/win.j` and can be left out.
+
+## One set of commands for every kind of program (R1)
+`/load FILE` finds out what the file is **from its content** and every command below works the same way for every kind; a command that a kind cannot do says `not for this kind (/command): why`.
+
+| Kind (what `/load` says) | The file | `/run` `/step` `/regs` `/mem` `/break` `/reset` `/info` | `/map` | `/stats` |
+|---|---|---|---|---|
+| a Linux ARM64 program, or a bare ARM64 program | an ELF, a `.jex` source | yes | the map of the empty machine | yes |
+| an x86-64 Linux program | an ELF | yes | not for this kind | not for this kind |
+| a Windows program (siwin) | a PE (`.exe`) | yes | not for this kind | not for this kind |
+| a PC boot sector (real mode, protected, long) | 512 bytes or more ending `55 AA` | yes (`/break` takes a linear address: `0x7c00` is the boot sector) | the map of the PC machine | not for this kind |
+| a PC boot CD (El Torito) | an `.iso` with a boot entry | yes | the map of the PC machine | not for this kind |
+
+`simucli pc FILE` stays as a short way to run an image to its end. The keys of a PC program at the prompt: none are given to it yet (the keyboard is the prompt's); from the command line a pipe gives the keys. Tested by `tests/kinds.sh` (the same commands on every kind, compared with `tests/golden/kinds_*.txt`).

@@ -1,0 +1,25 @@
+simucli> loaded /data/data/com.termux/files/home/Jcmp/_out/x86kit/linux/t114_struct_ctor: an x86-64 Linux program, starts at 0x42a5a0
+simucli> /data/data/com.termux/files/home/Jcmp/_out/x86kit/linux/t114_struct_ctor: an x86-64 Linux program
+now at 0x42a5a0, 0 instructions run
+simucli> 0x000000000042a5a0  b8 00 00 00 10                mov eax, 0x10000000
+     rax=0x10000000
+0x000000000042a5a5  48 89 20                      mov qword [rax], rsp
+simucli> rax 0x0000000010000000  rcx 0x0000000000000000  
+rdx 0x0000000000000000  rbx 0x0000000000000000  
+rsp 0x000000007fffef20  rbp 0x0000000000000000  
+rsi 0x0000000000000000  rdi 0x0000000000000000  
+r8  0x0000000000000000  r9  0x0000000000000000  
+r10 0x0000000000000000  r11 0x0000000000000000  
+r12 0x0000000000000000  r13 0x0000000000000000  
+r14 0x0000000000000000  r15 0x0000000000000000  
+rip 0x000000000042a5a8   flags C=0 Z=0 S=0 O=0 P=0
+simucli>     0x401000  00 00 00 48 89 c3 b8 02 ...H....
+    0x401008  00 00 00 48 89 c3 48 89 ...H..H.
+simucli> not for this kind (/map): an x86-64 program has no fixed map: its memory is flat from 0 up (/mem shows it; the stack is near the top)
+simucli> break point 0x42a5b0
+simucli> [ended with the code 67: 149803 instructions, N ms]
+simucli> loaded /data/data/com.termux/files/home/Jcmp/_out/x86kit/linux/t114_struct_ctor: an x86-64 Linux program, starts at 0x42a5a0
+simucli> no break points
+simucli> [ended with the code 67: 149803 instructions, N ms]
+simucli> not for this kind (/stats): it counts the kinds of instructions of an ARM64 program; /run shows the number of instructions of this kind
+simucli> 

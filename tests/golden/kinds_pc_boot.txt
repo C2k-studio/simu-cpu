@@ -1,0 +1,30 @@
+simucli> loaded _out/all/boot1.bin: a PC boot sector (real mode), starts at 0000:7c00
+simucli> _out/all/boot1.bin: a PC boot sector
+now at 0000:7c00 (linear 0x7c00), 0 instructions run, real mode
+simucli> eax 0x00000000    ecx 0x00000000    
+edx 0x00000080    ebx 0x00000000    
+esp 0x00007c00    ebp 0x00000000    
+esi 0x00000000    edi 0x00000000    
+cs:ip 0000:7c00   flags 0x2   real mode
+es 0000  ss 0000  ds 0000  fs 0000  gs 0000
+simucli> 0000:7c00  b4 0e be 0f 7c ac 08 c0 
+     eax=0xe00
+0000:7c02  be 0f 7c ac 08 c0 74 04 
+     esi=0x7c0f
+simucli> the memory map of the PC machine (64 MiB of RAM; real mode sees the first 1 MiB):
+  address       what
+  0x00000000    the table of the 256 interrupt vectors (4 bytes each: offset, segment); the BIOS answers them natively
+  0x00000400    the data area of the BIOS (the ports of the serial lines, the memory size 640 KB, the video mode, 80 x 25 text)
+  0x00007C00    the boot sector is loaded here (a CD: the boot image, at the segment of its entry)
+  0x000B8000    the text screen (80 x 25, a character and a colour for each place); it is shown when the program ends
+  0x00100000    above 1 MiB: reached after the A20 line is on (protected and long mode)
+ports: 0x3F8 the serial port, 0x20 / 0xA0 the interrupt controllers, 0x40 the timer, 0x60 / 0x64 the keyboard. The disk is the file that was loaded.
+simucli> break point 0x7c05
+simucli> H
+[stopped at the break point 0x7c05 after 8 instructions]
+simucli> no break points
+simucli> loaded _out/all/boot1.bin: a PC boot sector (real mode), starts at 0000:7c00
+simucli> Hello, PC
+[ended with the code 0: 66 instructions, N ms]
+simucli> not for this kind (/stats): it counts the kinds of instructions of an ARM64 program; /run shows the number of instructions of this kind
+simucli> 

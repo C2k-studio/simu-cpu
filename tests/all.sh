@@ -12,6 +12,7 @@ ok=0; bad=0
 mkdir -p _out/all
 res() { if [ "$1" = 0 ]; then echo "PASS  $2"; ok=$((ok+1)); else echo "FAIL  $2"; bad=$((bad+1)); fi; }
 python3 tools/check_layers.py > _out/all/layers.log 2>&1; res $? "layers: no part uses another part that it must not (tools/check_layers.py)"
+sh tests/kinds.sh "$S" > _out/all/kinds.log 2>&1; res $? "the standard commands on every kind of program (tests/kinds.sh)"
 JCMP=$JCMP sh ./test.sh > _out/all/test.log 2>&1; res $? "engine tests (test.sh)"
 JCMP=$JCMP sh ./test_x86.sh > _out/all/test_x86.log 2>&1; res $? "x86 and PC tests (test_x86.sh)"
 # the boot images: the exact text that each must print
