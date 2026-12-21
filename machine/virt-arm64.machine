@@ -1,0 +1,29 @@
+# machine profile (the format: machine/README.md)
+name      = virt-arm64
+kind      = arm64
+state     = works
+about     = the empty ARM64 machine (the board virt of qemu)
+[cpu]
+cpu       = arm64
+[memory]
+ram       = 64M
+ram.min   = 1M
+ram.max   = 1G
+base      = 0x40000000
+[firmware]
+firmware  = none
+[boot]
+boot      = none
+[devices]
+serial = 0x09000000
+exit = 0x09100000
+disk = 0x0A000000
+screen = 0x0B000000
+touch-time = 0x0C000000
+accel = 0x0E000000
+[console]
+console   = serial
+[speed]
+clock     = max
+[net]
+net       = none

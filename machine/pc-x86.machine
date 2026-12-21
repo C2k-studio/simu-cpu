@@ -1,0 +1,30 @@
+# machine profile (the format: machine/README.md)
+name      = pc-x86
+kind      = pc
+state     = works
+about     = a PC with a BIOS (real, protected and long mode; boots a CD or a boot sector)
+[cpu]
+cpu       = x86-64
+[memory]
+ram       = 64M
+ram.min   = 1M
+ram.max   = 1G
+base      = 0x00000000
+[firmware]
+firmware  = bios-native
+[boot]
+boot      = cd disk
+[devices]
+serial = port 0x3f8
+pic = port 0x20
+pit = port 0x40
+kbc = port 0x60
+a20 port 0x92
+cmos = port 0x70
+vga-text = 0xb8000 4K
+[console]
+console   = serial
+[speed]
+clock     = max
+[net]
+net       = none

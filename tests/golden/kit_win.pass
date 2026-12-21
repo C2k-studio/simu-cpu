@@ -1,3 +1,4 @@
+t114_struct_ctor
 t142_sys
 t175_threads
 t191_string_loop
@@ -5,11 +6,11 @@ t204_missing_return
 t218_data_enum
 t227_math_full
 t235_sha256
-t242_gfx_solar
 t250_div_const
 t258_prog_text
 t266_float_literals
 t278_bit_ops
+t284_inline
 t286_naked
 t340_sort_search_queue
 t360_simd_ops
@@ -32,6 +33,7 @@ t553_xtorch_layers
 t570_jout_format
 t579_vec_rows
 t600_channel_zero
+t609_int32
 t610_i32_regs
 t617_wrap_chunk
 t624_alloc_angle
@@ -41,12 +43,9 @@ t652_float_vec_loop
 t672_two_counters_string
 t683_game_libs
 t691_nested
-t76_main_no_return
-t820_files
-t284_inline
-t609_int32
 t704_nostd_core
 t720_nested_tree
 t730_text_cast_tree
+t76_main_no_return
 t816_win_hello
-t114_struct_ctor
+t820_files

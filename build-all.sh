@@ -9,7 +9,7 @@ V="$(cat VERSION)"
 rm -rf dist; mkdir dist
 for t in arm64:simucli:aarch64 arm32:simucli-linux-arm32:arm x64:simucli-linux-x86_64:x86_64 win64:simucli-win10_11.exe:windows; do
     tgt="${t%%:*}"; rest="${t#*:}"; name="${rest%%:*}"; q="${rest#*:}"
-    "$JCMP" -target "$tgt" -I simu simucli.jex -o "dist/$name" >/dev/null 2>&1 || { echo "build-all: $name did not build"; exit 1; }
+    "$JCMP" -target "$tgt" -I "$(sh ./mkinc.sh)" simucli/simucli.jex -o "dist/$name" >/dev/null 2>&1 || { echo "build-all: $name did not build"; exit 1; }
     if [ "$q" = windows ]; then echo "build-all: $name built (run on Windows by hand)"; continue; fi
     if [ "$(uname -m)" = "$q" ]; then r=""; elif command -v "qemu-$q" >/dev/null 2>&1; then r="qemu-$q"; else r=skip; fi
     if [ "$r" = skip ]; then echo "build-all: $name built, NOT checked (no qemu-$q)"; continue; fi

@@ -1,0 +1,27 @@
+# machine profile (the format: machine/README.md)
+name      = pc-x86-uefi
+kind      = pc
+state     = planned
+about     = a PC with UEFI firmware (not built)
+[cpu]
+cpu       = x86-64
+[memory]
+ram       = 64M
+ram.min   = 1M
+ram.max   = 1G
+base      = 0x00000000
+[firmware]
+firmware  = uefi
+[boot]
+boot      = disk cd
+[devices]
+serial = port 0x3f8
+pic = port 0x20
+pit = port 0x40
+vga-text = 0xb8000 4K
+[console]
+console   = serial
+[speed]
+clock     = max
+[net]
+net       = none

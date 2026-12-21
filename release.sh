@@ -8,13 +8,14 @@
 set -eu
 cd "$(dirname "$0")"
 export JCMP=${1:-${JCMP:-jexcmp}}
+INC="$(sh ./mkinc.sh)"
 sh ./test.sh
 rm -rf dist; mkdir dist
-"$JCMP" -target arm64 -I simu simucli.jex -o dist/simucli
-"$JCMP" -target x64 -I simu simucli.jex -o dist/simucli-linux-x86_64
-"$JCMP" -target win64 -I simu simucli.jex -o dist/simucli-windows-x86_64.exe
-# the window app for Windows (the friend's gui/simucli_gui_one.part: simucli runs as a thread, the window shows its text; no console window)
-GUI=gui sh gui/build-one.sh "$JCMP" >/dev/null 2>&1 && mv simucli_one.exe dist/simucli_wingui.exe && rm -f _one.jex || { echo "release: the window app does not build"; exit 1; }
+"$JCMP" -target arm64 -I "$INC" simucli/simucli.jex -o dist/simucli
+"$JCMP" -target x64 -I "$INC" simucli/simucli.jex -o dist/simucli-linux-x86_64
+"$JCMP" -target win64 -I "$INC" simucli/simucli.jex -o dist/simucli-windows-x86_64.exe
+# the window app for Windows (simugui/simucli_gui_one.part: simucli runs as a thread, the window shows its text; no console window)
+GUI=simugui sh simugui/build-one.sh "$JCMP" >/dev/null 2>&1 && mv simucli_one.exe dist/simucli_wingui.exe && rm -f _one.jex || { echo "release: the window app does not build"; exit 1; }
 V=$(cat VERSION)
 case "$(uname -m)" in
     aarch64|arm64)

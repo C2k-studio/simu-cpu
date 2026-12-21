@@ -18,6 +18,7 @@ for t in "mk_boot1.py boot1.bin 'Hello, PC'" "mk_boot2.py boot2.img OK" "mk_boot
     eval set -- $t
     python3 tests/$1 _out/all/$2 && [ "$("$S" pc _out/all/$2 2>&1)" = "$3" ]; res $? "PC image $2 prints $3"
 done
+# the graphics programs t24x (a clock or a random number in the picture) are not compared: their output changes from run to run
 # the programs of the kit through simucli: Linux x86-64 (the user mode core) and Windows (the Windows layer)
 if [ -d "$KIT/linux" ]; then
     n=0; good=0; badk=0; : > _out/all/kit_linux.pass
@@ -27,7 +28,7 @@ if [ -d "$KIT/linux" ]; then
     done
     echo "kit Linux through simucli: $good passed, $badk different (every ${STEP}th program)"
     if [ -f tests/golden/kit_linux.pass ]; then
-        miss=$(comm -23 tests/golden/kit_linux.pass _out/all/kit_linux.pass | head -3 | tr '\n' ' ')
+        sort -o _out/all/kit_linux.pass _out/all/kit_linux.pass; miss=$(comm -23 tests/golden/kit_linux.pass _out/all/kit_linux.pass | grep -v "^t24[0-9]_" | head -3 | tr '\n' ' ')
         [ -z "$miss" ]; res $? "kit Linux: nothing that passed in the baseline fails now ${miss:+(first: $miss)}"
     else cp _out/all/kit_linux.pass tests/golden/kit_linux.pass; echo "baseline written: tests/golden/kit_linux.pass"; fi
     n=0; good=0; badk=0; : > _out/all/kit_win.pass
@@ -37,7 +38,7 @@ if [ -d "$KIT/linux" ]; then
     done
     echo "kit Windows through simucli: $good passed, $badk different (every ${STEP}th program)"
     if [ -f tests/golden/kit_win.pass ]; then
-        miss=$(comm -23 tests/golden/kit_win.pass _out/all/kit_win.pass | head -3 | tr '\n' ' ')
+        sort -o _out/all/kit_win.pass _out/all/kit_win.pass; miss=$(comm -23 tests/golden/kit_win.pass _out/all/kit_win.pass | grep -v "^t24[0-9]_" | head -3 | tr '\n' ' ')
         [ -z "$miss" ]; res $? "kit Windows: nothing that passed in the baseline fails now ${miss:+(first: $miss)}"
     else cp _out/all/kit_win.pass tests/golden/kit_win.pass; echo "baseline written: tests/golden/kit_win.pass"; fi
 else echo "kit: not found ($KIT): the programs of the kit are not run (KIT=folder)"; fi

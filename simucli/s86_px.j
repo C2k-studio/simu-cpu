@@ -1,5 +1,5 @@
 // the prompt over the x86-64 core and siwin: /load /run /step /regs /mem /break /reset /info for an x86-64 program (a Linux ELF or a Windows PE)
-// (the ARM64 program of the prompt is the engine simu/simu.j; this part is the other core, simu/x86.j, and siwin, simu/win.j)
+// (the ARM64 program of the prompt is the engine simu-arm64/simu.j; this part is the other core, simu-x86/x86.j, and siwin, siwin-x86/win.j)
 
 bool px_on;                         // the loaded program is x86-64 (or Windows)
 i64 px_break[32];

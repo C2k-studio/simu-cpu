@@ -7,7 +7,7 @@ export SIMUCLI_NOSETUP=1                 # the first-run questions are for peopl
 # examples/get.jex imports the library <os> (jex install os, or a folder of the libraries here)
 [ -n "${J2K_PATH:-}" ] || { [ -d "$HOME/Jcmp-libs/libs" ] && export J2K_PATH="$HOME/Jcmp-libs/libs"; } || true
 sh build.sh >/dev/null
-sh simu/test.sh                       # the engine alone
+sh simu-arm64/test.sh                       # the engine alone
 S="$PWD/_out/simucli"
 E="$PWD/examples"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -135,7 +135,7 @@ fi
 SIMUCLI_HOME="$T/h" "$S" set compiler "$JCMP" >/dev/null 2>&1
 printf '/load %s\n/save t1\n/load %s\nt1\ndistro t1\nload t1\ndistro list\n/exit\n' "$(dirname "$0")/examples/hello.jex" "$(dirname "$0")/examples/hello.jex" | SIMUCLI_HOME="$T/h" "$S" > "$T/o" 2>&1; grep -q "is in the cache" "$T/o" && grep -q "saved as t1" "$T/o" && [ "$(grep -c "is in the cache" "$T/o")" -ge 3 ] && grep -q "saved names" "$T/o" || bad "the cache / save"
 # the window app runs on simucli itself (threads, pipes, a virtual window; the keys come from SIMUCLI_KEYS)
-GUI="$(dirname "$0")/gui" sh "$(dirname "$0")/gui/build-one.sh" "$JCMP" >/dev/null 2>&1 && mv simucli_one.exe "$T/wg.exe" && rm -f _one.jex
+GUI="$(dirname "$0")/simugui" sh "$(dirname "$0")/simugui/build-one.sh" "$JCMP" >/dev/null 2>&1 && mv simucli_one.exe "$T/wg.exe" && rm -f _one.jex
 SIMUCLI_KEYS='version\n/exit\n' timeout 600 "$S" run "$T/wg.exe" > "$T/o" 2>&1; grep -q "simucli $(cat "$(dirname "$0")/VERSION")" "$T/o" || bad "the window app on simucli"
 # a Windows program shows a picture and a text in its (virtual) window: SIMUCLI_SCREENSHOT writes the window as a PPM file; the dots are looked at
 "$JCMP" -target win64 "$(dirname "$0")/tests/win_image.jex" -o "$T/wi.exe" 2>/dev/null && SIMUCLI_SCREENSHOT="$T/wi.ppm" timeout 120 "$S" run "$T/wi.exe" >/dev/null 2>&1

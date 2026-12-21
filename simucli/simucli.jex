@@ -5,7 +5,7 @@
 // The machine itself is the engine simu (a separate project); this file is the command line around it.
 // PROG is a .jex source (built with jexcmp) or an ARM64 static program: a Linux program, or a bare one (#target virt) that runs on the empty machine.
 #import <stdlib>
-#import "simu"                  // the engine: https://github.com/C2k-studio/simu-cpu/tree/main/simu  (the folder simu/ of this repository; build.sh finds it)
+#import "simu"                  // the engine of ARM64: the folder simu-arm64 of this repository (build.sh gives its place with -I)
 #import <menu>
 #import "x86"                   // the x86-64 core of the engine (it came from the tool jx86)
 #import "pc"                      // the PC board: a real-mode core that runs a boot sector (docs/pc-boot.md)
@@ -1031,7 +1031,7 @@ bool go_run() {
     return true;
 }
 
-// the memory map of the empty machine: where the RAM and the devices are (the numbers are the ones of the engine, simu/simu.j)
+// the memory map of the empty machine: where the RAM and the devices are (the numbers are the ones of the engine, simu-arm64/simu.j)
 void show_map() {
     i64 mb = 64;
     String cr = cfg("ram");

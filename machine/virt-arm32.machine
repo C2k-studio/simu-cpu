@@ -1,0 +1,25 @@
+# machine profile (the format: machine/README.md)
+name      = virt-arm32
+kind      = arm32
+state     = planned
+about     = the board virt with an ARM32 CPU (no ARM32 core yet)
+[cpu]
+cpu       = arm32
+[memory]
+ram       = 64M
+ram.min   = 1M
+ram.max   = 1G
+base      = 0x40000000
+[firmware]
+firmware  = none
+[boot]
+boot      = none
+[devices]
+serial = 0x09000000
+exit = 0x09100000
+[console]
+console   = serial
+[speed]
+clock     = max
+[net]
+net       = none
