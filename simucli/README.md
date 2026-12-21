@@ -135,3 +135,12 @@ License: [Mozilla Public License 2.0](LICENSE).
 | a PC boot CD (El Torito) | an `.iso` with a boot entry | yes | the map of the PC machine | not for this kind |
 
 `simucli pc FILE` stays as a short way to run an image to its end. The keys of a PC program at the prompt: none are given to it yet (the keyboard is the prompt's); from the command line a pipe gives the keys. Tested by `tests/kinds.sh` (the same commands on every kind, compared with `tests/golden/kinds_*.txt`).
+
+## Install from the catalog cnf-pkg
+
+In cmf: `cnf install simucli`. Anywhere on Linux ARM64 (a phone with Termux too) or Linux x86-64 (a PC, **WSL on Windows** too):
+
+```
+curl -fsSL https://raw.githubusercontent.com/C2k-studio/cnf-pkg/main/install.sh | sh -s -- simucli
+```
+`wget -qO-` works in the place of `curl -fsSL`. Options after `sh -s --`: `--dir FOLDER`, `--version 0.6.17`.
