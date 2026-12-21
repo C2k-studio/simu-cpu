@@ -27,5 +27,7 @@ no segments, no paging, no interrupts). Every stage below ends with a test in te
 * P1 done (2026-12-21): `simucli pc BOOTSECTOR` runs a real-mode boot sector (tests/mk_boot1.py).
 * P2 mostly done: INT 10h/13h (CHS + LBA)/15h E820/16h/1Ah, shifts, mul/div, pushf/popf, retf, 0F jcc/movzx/movsx (tests/mk_boot2.py). Missing: iret and a real interrupt table, cmps/scas, rcl/rcr, 64-bit div.
 
+* P3 started (2026-12-21): IVT + iret + cli/sti, PIC (IRQ0, mask, EOI), PIT channel 0 (1 tick = 4 instructions), generic in/out, serial 3F8, VGA text dump at the end (tests/mk_boot3.py). Missing: keyboard IRQ1 + PS/2, RTC/CMOS values, IRQ routing beyond IRQ0, slave PIC.
+
 ## Next
-P3: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).
+P3 rest: devices (PIC, PIT, PS/2, RTC, serial, VGA text) and real interrupts (IVT, iret).

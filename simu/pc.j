@@ -6,6 +6,16 @@
 // 0F xx, protected mode (stages P2 to P5).
 
 char pc_ob[8];
+// ---------- devices: PIC 8259 (master), PIT 8253 channel 0, serial port, a few stubs
+i64 pc_if;                       // the interrupt flag
+i64 pc_hlt;                      // 1: waiting for an interrupt (hlt with IF set)
+i64 pc_imr;                      // PIC mask register
+i64 pc_isr;                      // 1: IRQ0 is in service (waiting for EOI)
+i64 pc_irq0;                     // 1: IRQ0 is raised
+i64 pc_pit_on; i64 pc_pit_reload; i64 pc_pit_next; i64 pc_pit_lo;
+i64 pc_printed;                  // 1: something went out through INT 10h or the serial port
+
+
 i64 pc_seg[6];                   // es cs ss ds fs gs: the selectors (real mode: the base is the selector times 16)
 i64 pc_mod; i64 pc_reg; i64 pc_rm; i64 pc_ea; i64 pc_easeg;
 i64 pc_osz;                      // 2, or 4 after the prefix 66
@@ -70,7 +80,29 @@ void pc_rm_write(i64 size, i64 v) {
     pc_wr(pc_lin(pc_easeg, pc_ea), size, v);
 }
 
-void pc_putc(i64 c) { pc_ob[0] = (char)c; Sys::write(1, (void^)@pc_ob[0], 1); }
+void pc_putc(i64 c) { pc_printed = 1; pc_ob[0] = (char)c; Sys::write(1, (void^)@pc_ob[0], 1); }
+void pc_out(i64 port, i64 v) {
+    v = v & 255;
+    if port == 0x20 { if v == 0x20 { pc_isr = 0; } }
+    else if port == 0x21 { pc_imr = v; }
+    else if port == 0x43 { if (v >> 6) == 0 { pc_pit_lo = 0; } }
+    else if port == 0x40 {
+        if pc_pit_lo == 0 { pc_pit_reload = v; pc_pit_lo = 1; }
+        else {
+            pc_pit_reload = pc_pit_reload | (v << 8); pc_pit_lo = 0;
+            if pc_pit_reload == 0 { pc_pit_reload = 65536; }
+            pc_pit_on = 1; pc_pit_next = pc_n + pc_pit_reload * 4;   // one PIT tick = 4 instructions
+        }
+    }
+    else if port == 0x3f8 { pc_putc(v); }
+}
+i64 pc_in(i64 port) {
+    if port == 0x3fd { return 0x60; }
+    if port == 0x21 { return pc_imr; }
+    if port == 0x60 || port == 0x64 || port == 0x71 { return 0; }
+    return 255;
+}
+
 
 String pc_disk;                  // the whole disk image (INT 13h reads from it)
 i64 pc_e820_n;
@@ -100,6 +132,7 @@ void pc_e820() {
 }
 
 void pc_int(i64 n) {
+    if pc_rd(n * 4, 4) != 0 { pc_deliver(n); return; }              // the guest has its own handler
     i64 ah = (x86_r[0] >> 8) & 255;
     i64 al = x86_r[0] & 255;
     if n == 0x10 {
@@ -164,11 +197,11 @@ void pc_int(i64 n) {
 }
 
 i64 pc_flags() {
-    return x86_cf | 2 | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 0x200 | (x86_df << 10) | (x86_of << 11);
+    return x86_cf | 2 | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | (pc_if << 9) | (x86_df << 10) | (x86_of << 11);
 }
 void pc_setflags(i64 f) {
     x86_cf = f & 1; x86_pf = (f >> 2) & 1; x86_af = (f >> 4) & 1; x86_zf = (f >> 6) & 1;
-    x86_sf = (f >> 7) & 1; x86_df = (f >> 10) & 1; x86_of = (f >> 11) & 1;
+    pc_if = (f >> 9) & 1; x86_sf = (f >> 7) & 1; x86_df = (f >> 10) & 1; x86_of = (f >> 11) & 1;
 }
 
 // shifts and rotates (not rcl / rcr)
@@ -224,6 +257,20 @@ void pc_group3(i64 size) {
     }
     if size == 1 { pc_reg16(0, ((rem & 255) << 8) | (q & 255)); }
     else { x86_setr(0, size, q & m, 0); x86_setr(2, size, rem & m, 0); }
+}
+
+void pc_deliver(i64 vec) {
+    pc_push(pc_flags(), 2); pc_push(pc_seg[1], 2); pc_push(x86_rip, 2);
+    pc_if = 0;
+    x86_rip = pc_rd(vec * 4, 2); pc_seg[1] = pc_rd(vec * 4 + 2, 2);
+}
+// the PIT counts instructions; IRQ0 goes to vector 8 when the interrupts are open
+void pc_tick() {
+    if pc_pit_on == 1 && pc_n >= pc_pit_next { pc_pit_next = pc_pit_next + pc_pit_reload * 4; pc_irq0 = 1; }
+    if pc_irq0 == 1 && pc_if == 1 && (pc_imr & 1) == 0 && pc_isr == 0 {
+        pc_irq0 = 0; pc_isr = 1; pc_hlt = 0;
+        pc_deliver(8);
+    }
 }
 
 void pc_bad(i64 op) {
@@ -349,18 +396,25 @@ void pc_step() {
         if (x86_r[1] & 0xffff) != 0 { x86_rip = (x86_rip + d) & 0xffff; }
     }
     else if op == 0xe3 { i64 d = x86_sx(pc_fetch8(), 1); if (x86_r[1] & 0xffff) == 0 { x86_rip = (x86_rip + d) & 0xffff; } }
-    else if op == 0xe4 || op == 0xec { if op == 0xe4 { pc_fetch8(); } x86_r[0] = (x86_r[0] & ~255) | 255; }
-    else if op == 0xe6 || op == 0xee {                              // out: the serial port 3F8h prints
+    else if op == 0xe4 || op == 0xe5 || op == 0xec || op == 0xed {
         i64 port = x86_r[2] & 0xffff;
-        if op == 0xe6 { port = pc_fetch8(); }
-        if port == 0x3f8 { pc_putc(x86_r[0] & 255); }
+        if op < 0xe6 { port = pc_fetch8(); }
+        i64 size = sz; if (op & 1) == 0 { size = 1; }
+        i64 v = pc_in(port); if size > 1 { v = v | (v << 8) | (v << 16) | (v << 24); }
+        x86_setr(0, size, v, 0);
+    }
+    else if op == 0xe6 || op == 0xe7 || op == 0xee || op == 0xef {
+        i64 port = x86_r[2] & 0xffff;
+        if op < 0xe8 { port = pc_fetch8(); }
+        pc_out(port, x86_r[0] & 255);
     }
     else if op == 0xe8 { i64 d = pc_fetch16(); pc_push(x86_rip, 2); x86_rip = (x86_rip + d) & 0xffff; }
     else if op == 0xe9 { i64 d = pc_fetch16(); x86_rip = (x86_rip + d) & 0xffff; }
     else if op == 0xea { i64 o = pc_fetch16(); pc_seg[1] = pc_fetch16(); x86_rip = o; }
     else if op == 0xeb { i64 d = x86_sx(pc_fetch8(), 1); x86_rip = (x86_rip + d) & 0xffff; }
-    else if op == 0xf4 { pc_halted = 1; }
-    else if op == 0xfa || op == 0xfb { }
+    else if op == 0xf4 { if pc_if == 1 { pc_hlt = 1; } else { pc_halted = 1; } }
+    else if op == 0xfa { pc_if = 0; } else if op == 0xfb { pc_if = 1; }
+    else if op == 0xcf { x86_rip = pc_pop(2); pc_seg[1] = pc_pop(2); pc_setflags(pc_pop(2)); }
     else if op == 0xfc { x86_df = 0; } else if op == 0xfd { x86_df = 1; }
     else if op == 0xfe || op == 0xff {
         i64 size = sz; if op == 0xfe { size = 1; }
@@ -407,6 +461,26 @@ void pc_step() {
     pc_n += 1;
 }
 
+// the text screen at B8000h: written once at the end if the program used it and printed nothing else
+void pc_vga_dump() {
+    if pc_printed == 1 { return; }
+    bool any = false;
+    for i in 0..2000 { i64 c = x86_rd8(0xb8000 + i * 2); if c > 32 && c < 127 { any = true; } }
+    if !any { return; }
+    for row in 0..25 {
+        i64 last = -1;
+        for col in 0..80 { i64 c = x86_rd8(0xb8000 + (row * 80 + col) * 2); if c > 32 && c < 127 { last = col; } }
+        if last >= 0 {
+            for col in 0..last + 1 {
+                i64 c = x86_rd8(0xb8000 + (row * 80 + col) * 2);
+                if c < 32 || c > 126 { c = 32; }
+                pc_ob[0] = (char)c; Sys::write(1, (void^)@pc_ob[0], 1);
+            }
+            pc_ob[0] = (char)10; Sys::write(1, (void^)@pc_ob[0], 1);
+        }
+    }
+}
+
 // load a boot sector (512 bytes, the signature 55 AA) at 0000:7C00 and run it: 0 normal end, 1 a fault, 2 the limit
 i64 pc_boot(String path, i64 limit) {
     x86_gsize = 1 << 21;
@@ -427,9 +501,15 @@ i64 pc_boot(String path, i64 limit) {
     x86_rip = 0x7c00;
     x86_g_min = 1 << 63;
     x86_exit_code = 0; pc_halted = 0; pc_n = 0;
+    pc_if = 0; pc_hlt = 0; pc_imr = 0; pc_isr = 0; pc_irq0 = 0; pc_pit_on = 0; pc_printed = 0;
     while pc_halted == 0 {
         if limit > 0 && pc_n >= limit { return 2; }
-        pc_step();
+        pc_tick();
+        if pc_hlt == 1 {
+            if pc_pit_on == 1 && pc_if == 1 { if pc_pit_next > pc_n { pc_n = pc_pit_next; } }    // sleep until the next tick
+            else { pc_halted = 1; }
+        } else { pc_step(); }
     }
+    pc_vga_dump();
     return x86_exit_code;
 }
