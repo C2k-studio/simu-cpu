@@ -27,14 +27,14 @@ void wt_init() {
 }
 
 void wt_save() {
-    for i = 0 < 16; i++ { wt_regs[wt_cur * 16 + i] = x86_r[i]; }
-    wt_rip[wt_cur] = x86_rip;
-    wt_fs[wt_cur] = x86_fsbase;
+    for i = 0 < 16; i++ { wt_regs[wt_cur * 16 + i] = wregs[i]; }
+    wt_rip[wt_cur] = wrip[0];
+    wt_fs[wt_cur] = wfs[0];
 }
 void wt_load(i64 t) {
-    for i = 0 < 16; i++ { x86_r[i] = wt_regs[t * 16 + i]; }
-    x86_rip = wt_rip[t];
-    x86_fsbase = wt_fs[t];
+    for i = 0 < 16; i++ { wregs[i] = wt_regs[t * 16 + i]; }
+    wrip[0] = wt_rip[t];
+    wfs[0] = wt_fs[t];
     wt_cur = t;
 }
 // give the machine to the next thread that runs; stays when there is none
@@ -50,7 +50,7 @@ void wt_block() {
     wt_idle += 1;
     if wt_idle > 300000 {
         jerr << host_prefix() << "every thread waits (a deadlock): the program is stopped\n";
-        x86_running = 0; x86_exit_code = 124; return;
+        wrun[0] = 0; wexit[0] = 124; return;
     }
     wt_yield();
 }
@@ -60,26 +60,26 @@ void wt_end() {
     wt_idle = 0;
     wt_save();
     for t = 0 < wt_n; t++ { if wt_state[t] == 1 { wt_load(t); return; } }
-    x86_running = 0; x86_exit_code = 0;
+    wrun[0] = 0; wexit[0] = 0;
 }
 // CreateThread(attributes, stack size, start, parameter, flags, &id): the handle
 i64 wt_create(i64 start, i64 param, i64 idp) {
     if wt_n >= 8 { win_lasterr = 8; return 0; }
     i64 t = wt_n;
     i64 size = 1048576;
-    if x86_mmap_next + size > x86_gsize - 0x1000000 { win_lasterr = 8; return 0; }
-    i64 top = x86_mmap_next + size;
-    x86_mmap_next += size;
+    if wmmap[0] + size > wsize - 0x1000000 { win_lasterr = 8; return 0; }
+    i64 top = wmmap[0] + size;
+    wmmap[0] += size;
     i64 sp = top - 72;                                       // as after a call: sp + 8 is a multiple of 16, with the shadow space above
-    x86_wr(sp, 8, win_hook() + 16);                          // hook 1: the return of a thread
+    win_wr(sp, 8, win_hook() + 16);                          // hook 1: the return of a thread
     for i = 0 < 16; i++ { wt_regs[t * 16 + i] = 0; }
     wt_regs[t * 16 + 1] = param;                             // rcx
     wt_regs[t * 16 + 4] = sp;
     wt_rip[t] = start;
-    wt_fs[t] = x86_fsbase;
+    wt_fs[t] = wfs[0];
     wt_state[t] = 1;
     wt_n += 1;
-    if idp != 0 { x86_wr(idp, 4, 1000 + t); }
+    if idp != 0 { win_wr(idp, 4, 1000 + t); }
     return 0x300 + t;
 }
 
@@ -94,30 +94,30 @@ i64 wp_make(i64 hr_at, i64 hw_at) {
     i64 p = wp_n;
     wp_n += 1;
     wp_rdn[p] = 0; wp_wrn[p] = 0;
-    x86_wr(hr_at, 8, 0x1000 + 2 * p);
-    x86_wr(hw_at, 8, 0x1001 + 2 * p);
+    win_wr(hr_at, 8, 0x1000 + 2 * p);
+    win_wr(hw_at, 8, 0x1001 + 2 * p);
     return 1;
 }
 // ReadFile / WriteFile on a pipe: 1 done, 0 failed, 2 must wait
 i64 wp_io(bool write, i64 h, i64 buf, i64 n, i64 donep) {
     i64 p = (h - 0x1000) / 2;
     bool is_write_end = ((h - 0x1000) & 1) == 1;
-    if write != is_write_end || buf < 0 || buf + n > x86_gsize { win_lasterr = 6; return 0; }
+    if write != is_write_end || buf < 0 || buf + n > wsize { win_lasterr = 6; return 0; }
     i64 have = wp_wrn[p] - wp_rdn[p];
     i64 got = 0;
     if write {
         i64 room = 65536 - have;
         if room == 0 && n > 0 { return 2; }
         got = n; if got > room { got = room; }
-        for i = 0 < got; i++ { wp_buf[p * 65536 + ((wp_wrn[p] + i) & 65535)] = x86_gm[buf + i]; }
+        for i = 0 < got; i++ { wp_buf[p * 65536 + ((wp_wrn[p] + i) & 65535)] = wmem[buf + i]; }
         wp_wrn[p] += got;
     } else {
         if have == 0 && n > 0 { return 2; }
         got = n; if got > have { got = have; }
-        for i = 0 < got; i++ { x86_gm[buf + i] = wp_buf[p * 65536 + ((wp_rdn[p] + i) & 65535)]; }
+        for i = 0 < got; i++ { wmem[buf + i] = wp_buf[p * 65536 + ((wp_rdn[p] + i) & 65535)]; }
         wp_rdn[p] += got;
     }
-    if donep != 0 { x86_wr(donep, 4, got); }
+    if donep != 0 { win_wr(donep, 4, got); }
     return 1;
 }
 
@@ -204,9 +204,9 @@ void gp_present() {
 }
 // TextOutW(dc, x, y, text, length): every letter is a block of 8 x 16 dots, black on white
 void gp_text(i64 x, i64 y, i64 str, i64 n) {
-    if gp_ready != 1 || str < 0 || str + 2 * n > x86_gsize { return; }
+    if gp_ready != 1 || str < 0 || str + 2 * n > wsize { return; }
     for i in 0..n {
-        i64 c = x86_rd(str + 2 * i, 2);
+        i64 c = win_rd(str + 2 * i, 2);
         if c < 32 || c > 126 { c = '?'; }
         for row in 0..16 {
             i64 bits = gp_glyph[(c - 32) * 16 + row] & 255;
@@ -225,17 +225,17 @@ void gp_text(i64 x, i64 y, i64 str, i64 n) {
 // SetDIBitsToDevice(dc, xDest, yDest, w, h, xSrc, ySrc, startScan, lines, bits, bitmapinfo, colourUse): a picture of 24 or 32 bits goes to the window
 void gp_dib(i64 dx, i64 dy, i64 w, i64 sp) {
     if gp_ready != 1 { return; }
-    i64 xs = x86_rd(sp + 48, 8); i64 ys = x86_rd(sp + 56, 8);          // the 5th argument (the height) is at sp + 40, after the return address and the shadow space
-    i64 lines = x86_rd(sp + 72, 8) & 0xffffffff;
-    i64 bits = x86_rd(sp + 80, 8); i64 bmi = x86_rd(sp + 88, 8);
-    if bmi < 0 || bmi + 40 > x86_gsize || bits < 0 { return; }
-    i64 bw = x86_rd(bmi + 4, 4);
-    i64 bh = x86_rd(bmi + 8, 4); bool up = true;               // a positive height: the first line in the memory is the bottom one
+    i64 xs = win_rd(sp + 48, 8); i64 ys = win_rd(sp + 56, 8);          // the 5th argument (the height) is at sp + 40, after the return address and the shadow space
+    i64 lines = win_rd(sp + 72, 8) & 0xffffffff;
+    i64 bits = win_rd(sp + 80, 8); i64 bmi = win_rd(sp + 88, 8);
+    if bmi < 0 || bmi + 40 > wsize || bits < 0 { return; }
+    i64 bw = win_rd(bmi + 4, 4);
+    i64 bh = win_rd(bmi + 8, 4); bool up = true;               // a positive height: the first line in the memory is the bottom one
     if bh >= 0x80000000 { bh = 0x100000000 - bh; up = false; }
-    i64 bpp = x86_rd(bmi + 14, 2);
+    i64 bpp = win_rd(bmi + 14, 2);
     if (bpp != 24 && bpp != 32) || bw <= 0 || bh <= 0 { return; }
     i64 stride = ((bw * bpp + 31) / 32) * 4;
-    if bits + stride * bh > x86_gsize { return; }
+    if bits + stride * bh > wsize { return; }
     for r in 0..lines {
         i64 sy = ys + r;
         if sy < 0 || sy >= bh { continue; }
@@ -246,7 +246,7 @@ void gp_dib(i64 dx, i64 dy, i64 w, i64 sp) {
             if sx < 0 || sx >= bw || px < 0 || px >= 640 || py < 0 || py >= 400 { continue; }
             i64 at = bits + mem_row * stride + sx * (bpp / 8);
             i64 o = (py * 640 + px) * 4;
-            gp_px[o] = x86_gm[at]; gp_px[o + 1] = x86_gm[at + 1]; gp_px[o + 2] = x86_gm[at + 2];
+            gp_px[o] = wmem[at]; gp_px[o + 1] = wmem[at + 1]; gp_px[o + 2] = wmem[at + 2];
         }
     }
     gp_present();
@@ -306,11 +306,11 @@ bool win_gui(String fn, i64 a1, i64 a2, i64 a3, i64 a4, i64 sp) {
     if win_same(fn, "PeekMessageW") {                        // (&msg, window, min, max, remove): the keys of SIMUCLI_KEYS, then nothing
         if !gui_keys_read { gui_load_keys(); }
         if gp_on == 1 { gp_poll(); }
-        if gui_keypos < gui_keys.len && a1 >= 0 && a1 + 48 <= x86_gsize {
-            for i = 0 < 48; i++ { x86_gm[a1 + i] = 0; }
+        if gui_keypos < gui_keys.len && a1 >= 0 && a1 + 48 <= wsize {
+            for i = 0 < 48; i++ { wmem[a1 + i] = 0; }
             i64 kc = gui_keys[gui_keypos] & 255;
-            if kc == 1 || kc == 2 { x86_wr(a1 + 8, 4, 0x100); x86_wr(a1 + 16, 8, 38 + 2 * (kc - 1)); }   // WM_KEYDOWN: Up 38, Down 40
-            else { x86_wr(a1 + 8, 4, 0x102); x86_wr(a1 + 16, 8, kc); }                                  // WM_CHAR
+            if kc == 1 || kc == 2 { win_wr(a1 + 8, 4, 0x100); win_wr(a1 + 16, 8, 38 + 2 * (kc - 1)); }   // WM_KEYDOWN: Up 38, Down 40
+            else { win_wr(a1 + 8, 4, 0x102); win_wr(a1 + 16, 8, kc); }                                  // WM_CHAR
             gui_keypos += 1; gui_polls = 0;
             return true;
         }
@@ -321,9 +321,9 @@ bool win_gui(String fn, i64 a1, i64 a2, i64 a3, i64 a4, i64 sp) {
     if win_same(fn, "IsWindow") { win_tfr = 1; if gui_open == 0 || (gui_polls > 20000 && gp_on != 1) { win_tfr = 0; } return true; }
     if win_same(fn, "DestroyWindow") { gui_open = 0; gp_close(); return true; }
     if win_same(fn, "GetDC") { win_tfr = 0x6000; return true; }
-    if win_same(fn, "TextOutW") { gui_text += 1; gp_text(a2, a3, a4, x86_rd(sp + 40, 8) & 0xffffffff); return true; }
+    if win_same(fn, "TextOutW") { gui_text += 1; gp_text(a2, a3, a4, win_rd(sp + 40, 8) & 0xffffffff); return true; }
     if win_same(fn, "GetClientRect") {
-        if a2 >= 0 && a2 + 16 <= x86_gsize { x86_wr(a2, 4, 0); x86_wr(a2 + 4, 4, 0); x86_wr(a2 + 8, 4, 640); x86_wr(a2 + 12, 4, 400); }
+        if a2 >= 0 && a2 + 16 <= wsize { win_wr(a2, 4, 0); win_wr(a2 + 4, 4, 0); win_wr(a2 + 8, 4, 640); win_wr(a2 + 12, 4, 400); }
         return true;
     }
     if win_same(fn, "GetWindowTextW") { win_tfr = 0; return true; }

@@ -1,8 +1,53 @@
 // siwin -- the Windows layer of simucli (the file is siwin-x86.j).   (license: MPL-2.0)
 // It loads a 64-bit Windows program (a PE file) into the guest memory of the x86-64 core, and answers the calls the program makes to
 // kernel32.dll itself, one function at a time (a table by name, no DLL is loaded). It is its own part of the engine: it is taken out by
-// deleting this file and the three lines that call win_* in simu-x86.j. The functions are added as programs need them.
+// not installing it (the front end calls x86_set_os: the core does not know this file). The functions are added as programs need them.
 // The program is found by the import table: each imported function gets a place in the "hook" page; a call that lands there is answered here.
+
+#import "simu-guest"            // GuestState and Personality: the place where the core and this layer meet (simu-core)
+#import "simu-host"             // the name of the program and its options, for a message (simu-core)
+
+// WHAT THE CORE LENDS (a GuestState, taken by win_bind): pointers into the core, so that the layer reads and writes the real cells. The layer knows no name of the core.
+char^ wmem;                     // the guest memory: the guest address a is wmem[a]
+i64 wsize;                      // its size in bytes
+i64^ wregs;                     // rax rcx rdx rbx rsp rbp rsi rdi r8 .. r15
+i64^ wrip;
+i64^ wfs;                       // the base of FS
+i64^ wrun;                      // 1 while the program runs
+i64^ wexit;                     // the exit code
+i64^ wbrk0;                     // the heap: its start and its end
+i64^ wbrk;
+i64^ wmmap;                     // the next free address for a map
+
+void win_bind(GuestState^ g) {
+    wmem = g^.mem; wsize = g^.size; wregs = g^.regs; wrip = g^.rip; wfs = g^.fsbase;
+    wrun = g^.running; wexit = g^.exit_code; wbrk0 = g^.brk_start; wbrk = g^.brk_cur; wmmap = g^.mmap_next;
+}
+
+// a fault of the program: the message, the program stops with the code 139 (the same words as the core says for its own faults)
+void win_fault(String msg) {
+    jerr << host_prefix() << msg << " at rip=0x" << tohex(wrip[0]) << "\n";
+    wrun[0] = 0;
+    wexit[0] = 139;
+}
+
+// the memory of the guest: flat (a Windows program runs without paging), a reading or a writing outside it is a fault
+i64 win_rd(i64 a, i64 sz) {
+    if a < 0 || a + sz > wsize { win_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if sz == 8 { i64^ p = (i64^)@wmem[a]; return p[0]; }
+    if sz == 4 { int^ q = (int^)@wmem[a]; return q[0] & 4294967295; }
+    i64 v = 0;
+    i64 i = sz - 1;
+    while i >= 0 { v = (v << 8) | (wmem[a + i] & 255); i -= 1; }
+    return v;
+}
+
+void win_wr(i64 a, i64 sz, i64 v) {
+    if a < 0 || a + sz > wsize { win_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if sz == 8 { i64^ p = (i64^)@wmem[a]; p[0] = v; return; }
+    if sz == 4 { int^ q = (int^)@wmem[a]; q[0] = (int)(v & 4294967295); return; }
+    for i in 0..sz { wmem[a + i] = (char)(v & 255); v = v >> 8; }
+}
 
 i64 win_on;                     // 1 when the program that runs is a Windows program
 String[] win_names;             // the imported functions, by number (the hook address of function k is win_hook() + 16 * k)
@@ -14,11 +59,11 @@ i64 win_u32(String f, i64 o) { return win_u16(f, o) | (win_u16(f, o + 2) << 16);
 i64 win_u64(String f, i64 o) { return win_u32(f, o) | (win_u32(f, o + 4) << 32); }
 
 // the guest memory
-i64 win_g32(i64 a) { return x86_rd(a, 4); }
+i64 win_g32(i64 a) { return win_rd(a, 4); }
 String win_gstring(i64 a) {
     String s = "";
     i64 n = 0;
-    while x86_gm[a + n] != 0 && n < 256 { s = s + x86_gm[a + n]; n += 1; }
+    while wmem[a + n] != 0 && n < 256 { s = s + wmem[a + n]; n += 1; }
     return s;
 }
 
@@ -81,13 +126,13 @@ i64 win_load(String path, String f) {
     i64 size_headers = win_u32(f, opt + 60);
     i64 dll = win_u16(f, pe + 22) & 0x2000;
     if dll != 0 { jerr << host_prefix() << path << " is a DLL; simucli runs programs (.exe)\n"; return 0; }
-    if base < 0x10000 || base + size_image > x86_gsize / 2 {
-        jerr << host_prefix() << "the image of " << path << " is at 0x" << tohex(base) << " (" << size_image << " bytes): simucli loads programs whose base is below 0x" << tohex(x86_gsize / 2) << " (a program of jexcmp has 0x400000); relocation is not done yet\n";
+    if base < 0x10000 || base + size_image > wsize / 2 {
+        jerr << host_prefix() << "the image of " << path << " is at 0x" << tohex(base) << " (" << size_image << " bytes): simucli loads programs whose base is below 0x" << tohex(wsize / 2) << " (a program of jexcmp has 0x400000); relocation is not done yet\n";
         return 0;
     }
     i64 hn = size_headers;
     if hn > f.len { hn = f.len; }
-    for i = 0 < hn; i++ { x86_gm[base + i] = f[i]; }
+    for i = 0 < hn; i++ { wmem[base + i] = f[i]; }
     i64 nsec = win_u16(f, pe + 6);
     i64 optsize = win_u16(f, pe + 20);
     i64 sec = pe + 24 + optsize;
@@ -97,7 +142,7 @@ i64 win_load(String path, String f) {
         i64 rawsize = win_u32(f, s + 16);
         i64 raw = win_u32(f, s + 20);
         if raw + rawsize > f.len { jerr << host_prefix() << "a section of " << path << " is cut off\n"; return 0; }
-        for k = 0 < rawsize; k++ { x86_gm[base + va + k] = f[raw + k]; }
+        for k = 0 < rawsize; k++ { wmem[base + va + k] = f[raw + k]; }
     }
     // the import table: every function gets a hook; the slot of the import address table (IAT) holds its address
     win_names = arr(16);
@@ -121,20 +166,20 @@ i64 win_load(String path, String f) {
                 else { fname = win_fstring(f, win_rva_to_off(f, th & 0x7fffffff) + 2); }
                 win_names.push(dllname + "!" + fname);
                 i64 hook = win_hook() + 16 * (win_names.len - 1);
-                x86_wr(base + ft + k * 8, 8, hook);
+                win_wr(base + ft + k * 8, 8, hook);
                 k += 1;
             }
             d += 20;
         }
     }
     // the stack: a return address (hook 0) so that a return from the entry ends the program; rsp + 8 is a multiple of 16, as after a call
-    i64 sp = ((x86_gsize - 4096) & ~15) - 8;
-    x86_wr(sp, 8, win_hook());
-    x86_r[4] = sp;
-    x86_rip = base + entry;
-    x86_brk_start = (base + size_image + 4095) & ~4095;
-    x86_brk_cur = x86_brk_start;
-    x86_mmap_next = x86_gsize / 2;
+    i64 sp = ((wsize - 4096) & ~15) - 8;
+    win_wr(sp, 8, win_hook());
+    wregs[4] = sp;
+    wrip[0] = base + entry;
+    wbrk0[0] = (base + size_image + 4095) & ~4095;
+    wbrk[0] = wbrk0[0];
+    wmmap[0] = wsize / 2;
     win_on = 1;
     return 1;
 }
@@ -165,11 +210,11 @@ bool win_may(i64 fd) { if fd >= 0 && fd <= 2 { return true; } if fd < 0 || fd >=
 String win_wpath(i64 a) {
     String s = "";
     i64 n = 0;
-    while n < 1024 && a >= 0 && a + 2 * n + 4 < x86_gsize {
-        i64 c = x86_rd(a + 2 * n, 2);
+    while n < 1024 && a >= 0 && a + 2 * n + 4 < wsize {
+        i64 c = win_rd(a + 2 * n, 2);
         if c == 0 { break; }
         n += 1;
-        if c >= 0xd800 && c < 0xdc00 { c = 0x10000 + ((c - 0xd800) << 10) + (x86_rd(a + 2 * n, 2) - 0xdc00); n += 1; }
+        if c >= 0xd800 && c < 0xdc00 { c = 0x10000 + ((c - 0xd800) << 10) + (win_rd(a + 2 * n, 2) - 0xdc00); n += 1; }
         if c == 92 { c = '/'; }
         char b = 0;
         if c < 128 { b = c; s.push(b); }
@@ -215,49 +260,49 @@ i64 win_open(i64 name, i64 access, i64 how) {
 
 // the command line (UTF-16, bytes as they are): the program, then the words after it, each in quotes
 i64 win_cmdline() {
-    i64 at = x86_mmap_next; x86_mmap_next += 65536;
+    i64 at = wmmap[0]; wmmap[0] += 65536;
     i64 n = 0;
-    x86_wr(at, 2, 'a'); n = 1;
+    win_wr(at, 2, 'a'); n = 1;
     for i = 0 < win_args.len; i++ {
         String a = win_args[i] + "";
         if n + a.len + 4 > 32000 { break; }
-        x86_wr(at + 2 * n, 2, ' '); n += 1;
-        x86_wr(at + 2 * n, 2, '"'); n += 1;
+        win_wr(at + 2 * n, 2, ' '); n += 1;
+        win_wr(at + 2 * n, 2, '"'); n += 1;
         i64 bs = 0;
         for k = 0 < a.len; k++ {
             i64 ch = a[k] & 255;
             if ch == 92 { bs += 1; }
             else {
-                if ch == '"' { for q = 0 < bs + 1; q++ { x86_wr(at + 2 * n, 2, 92); n += 1; } }
+                if ch == '"' { for q = 0 < bs + 1; q++ { win_wr(at + 2 * n, 2, 92); n += 1; } }
                 bs = 0;
             }
-            if ch == 92 { x86_wr(at + 2 * n, 2, 92); n += 1; } else { x86_wr(at + 2 * n, 2, ch); n += 1; }
+            if ch == 92 { win_wr(at + 2 * n, 2, 92); n += 1; } else { win_wr(at + 2 * n, 2, ch); n += 1; }
         }
-        for q = 0 < bs; q++ { x86_wr(at + 2 * n, 2, 92); n += 1; }
-        x86_wr(at + 2 * n, 2, '"'); n += 1;
+        for q = 0 < bs; q++ { win_wr(at + 2 * n, 2, 92); n += 1; }
+        win_wr(at + 2 * n, 2, '"'); n += 1;
     }
-    x86_wr(at + 2 * n, 2, 0);
+    win_wr(at + 2 * n, 2, 0);
     return at;
 }
 
 // MultiByteToWideChar (UTF-8): (code page, flags, source, bytes or -1, dest, room in units) -> units; room 0: only count
 i64 win_widen(i64 src, i64 len, i64 dst, i64 room) {
     len = len & 0xffffffff; room = room & 0xffffffff;
-    if len == 0xffffffff { len = 0; while src + len < x86_gsize && x86_gm[src + len] != 0 { len += 1; } len += 1; }
-    if src < 0 || src + len > x86_gsize || dst < 0 || dst + 2 * room > x86_gsize { return 0; }
+    if len == 0xffffffff { len = 0; while src + len < wsize && wmem[src + len] != 0 { len += 1; } len += 1; }
+    if src < 0 || src + len > wsize || dst < 0 || dst + 2 * room > wsize { return 0; }
     i64 n = 0;
     i64 i = 0;
     while i < len {
-        i64 c = x86_gm[src + i] & 255;
+        i64 c = wmem[src + i] & 255;
         i64 more = 0;
         if c >= 0xf0 { c = c & 7; more = 3; } else if c >= 0xe0 { c = c & 15; more = 2; } else if c >= 0xc0 { c = c & 31; more = 1; }
         i += 1;
-        for k = 0 < more; k++ { if i < len { c = (c << 6) | (x86_gm[src + i] & 63); i += 1; } }
+        for k = 0 < more; k++ { if i < len { c = (c << 6) | (wmem[src + i] & 63); i += 1; } }
         if c >= 0x10000 {
-            if room != 0 { if n + 2 > room { return 0; } x86_wr(dst + 2 * n, 2, 0xd800 + ((c - 0x10000) >> 10)); x86_wr(dst + 2 * n + 2, 2, 0xdc00 + ((c - 0x10000) & 1023)); }
+            if room != 0 { if n + 2 > room { return 0; } win_wr(dst + 2 * n, 2, 0xd800 + ((c - 0x10000) >> 10)); win_wr(dst + 2 * n + 2, 2, 0xdc00 + ((c - 0x10000) & 1023)); }
             n += 2;
         } else {
-            if room != 0 { if n + 1 > room { return 0; } x86_wr(dst + 2 * n, 2, c); }
+            if room != 0 { if n + 1 > room { return 0; } win_wr(dst + 2 * n, 2, c); }
             n += 1;
         }
     }
@@ -267,23 +312,23 @@ i64 win_widen(i64 src, i64 len, i64 dst, i64 room) {
 // WideCharToMultiByte (UTF-8): (source, units or -1, dest, room in bytes) -> bytes; room 0: only count
 i64 win_narrow(i64 src, i64 len, i64 dst, i64 room) {
     len = len & 0xffffffff; room = room & 0xffffffff;
-    if len == 0xffffffff { len = 0; while src + 2 * len + 2 <= x86_gsize && x86_rd(src + 2 * len, 2) != 0 { len += 1; } len += 1; }
-    if src < 0 || src + 2 * len > x86_gsize || dst < 0 || dst + room > x86_gsize { return 0; }
+    if len == 0xffffffff { len = 0; while src + 2 * len + 2 <= wsize && win_rd(src + 2 * len, 2) != 0 { len += 1; } len += 1; }
+    if src < 0 || src + 2 * len > wsize || dst < 0 || dst + room > wsize { return 0; }
     i64 n = 0;
     i64 i = 0;
     while i < len {
-        i64 c = x86_rd(src + 2 * i, 2);
+        i64 c = win_rd(src + 2 * i, 2);
         i += 1;
-        if c >= 0xd800 && c < 0xdc00 && i < len { c = 0x10000 + ((c - 0xd800) << 10) + (x86_rd(src + 2 * i, 2) - 0xdc00); i += 1; }
+        if c >= 0xd800 && c < 0xdc00 && i < len { c = 0x10000 + ((c - 0xd800) << 10) + (win_rd(src + 2 * i, 2) - 0xdc00); i += 1; }
         i64 k = 1;
         if c >= 0x10000 { k = 4; } else if c >= 0x800 { k = 3; } else if c >= 128 { k = 2; }
         if room != 0 {
             if n + k > room { return 0; }
-            if k == 1 { x86_gm[dst + n] = c; }
+            if k == 1 { wmem[dst + n] = c; }
             else {
                 i64 lead = 0xc0; if k == 3 { lead = 0xe0; } if k == 4 { lead = 0xf0; }
-                x86_gm[dst + n] = lead | (c >> (6 * (k - 1)));
-                for j = 1 < k; j++ { x86_gm[dst + n + j] = 0x80 | ((c >> (6 * (k - 1 - j))) & 63); }
+                wmem[dst + n] = lead | (c >> (6 * (k - 1)));
+                for j = 1 < k; j++ { wmem[dst + n + j] = 0x80 | ((c >> (6 * (k - 1 - j))) & 63); }
             }
         }
         n += k;
@@ -298,18 +343,18 @@ i64 win_filetime() { return Time::now_ms() * 10000 + 116444736000000000; }
 // GetFileAttributesExW(name, level, data): attributes at 0, three times, the size (high at 28, low at 32)
 i64 win_attr(i64 name, i64 data) {
     String path = win_wpath(name);
-    if data < 0 || data + 40 > x86_gsize { return 0; }
-    for i = 0 < 40; i++ { x86_gm[data + i] = 0; }
-    if Dir::exists(path + "") { x86_wr(data, 4, 16); return 1; }
+    if data < 0 || data + 40 > wsize { return 0; }
+    for i = 0 < 40; i++ { wmem[data + i] = 0; }
+    if Dir::exists(path + "") { win_wr(data, 4, 16); return 1; }
     i64 fd = Sys::open(path.c(), 0, 0);                 // the same way the program opens it
     if fd < 0 { win_lasterr = 2; return 0; }
     i64 size = Sys::lseek(fd, 0, 2);
     Sys::close(fd);
     if size < 0 { size = 0; }
-    x86_wr(data, 4, 128);
-    x86_wr(data + 20, 8, win_filetime());
-    x86_wr(data + 28, 4, size >> 32);
-    x86_wr(data + 32, 4, size);
+    win_wr(data, 4, 128);
+    win_wr(data + 20, 8, win_filetime());
+    win_wr(data + 28, 4, size >> 32);
+    win_wr(data + 32, 4, size);
     return 1;
 }
 
@@ -318,9 +363,9 @@ i64 win_done(bool ok) { if ok { return 1; } win_lasterr = 2; return 0; }
 i64 win_tfr;
 bool win_tf(String fn, i64 a1, i64 a2, i64 a3) {
     win_tfr = 0;
-    if win_same(fn, "GetSystemTimeAsFileTime") { if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, win_filetime()); } return true; }
-    if win_same(fn, "QueryPerformanceCounter") { win_tfr = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, Time::now_ms() * 10000); win_tfr = 1; } return true; }
-    if win_same(fn, "QueryPerformanceFrequency") { win_tfr = 0; if a1 >= 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, 10000000); win_tfr = 1; } return true; }
+    if win_same(fn, "GetSystemTimeAsFileTime") { if a1 >= 0 && a1 + 8 <= wsize { win_wr(a1, 8, win_filetime()); } return true; }
+    if win_same(fn, "QueryPerformanceCounter") { win_tfr = 0; if a1 >= 0 && a1 + 8 <= wsize { win_wr(a1, 8, Time::now_ms() * 10000); win_tfr = 1; } return true; }
+    if win_same(fn, "QueryPerformanceFrequency") { win_tfr = 0; if a1 >= 0 && a1 + 8 <= wsize { win_wr(a1, 8, 10000000); win_tfr = 1; } return true; }
     if win_same(fn, "Sleep") { Time::sleep_ms(a1 & 0xffffffff); return true; }
     if win_same(fn, "GetFileAttributesExW") { win_tfr = win_attr(a1, a3); return true; }
     if win_same(fn, "CreateDirectoryW") {                           // the error says why: 183 it is there already, 3 the path is not there
@@ -342,8 +387,8 @@ bool win_tf(String fn, i64 a1, i64 a2, i64 a3) {
 
 // a String as UTF-16 (the bytes below 128 as they are) at dst, with the closing zero; the number of units without it
 i64 win_put_wide(i64 dst, String s) {
-    for i = 0 < s.len; i++ { x86_wr(dst + i * 2, 2, s[i] & 255); }
-    x86_wr(dst + s.len * 2, 2, 0);
+    for i = 0 < s.len; i++ { win_wr(dst + i * 2, 2, s[i] & 255); }
+    win_wr(dst + s.len * 2, 2, 0);
     return s.len;
 }
 
@@ -360,7 +405,7 @@ bool win_misc(String fn, i64 a1, i64 a2, i64 a3) {
     }
     if win_same(fn, "GetModuleFileNameW") {                          // (module, buffer, size in units): the path of the program (the Library next to it is found from here)
         i64 cap = a3 & 0xffffffff;
-        if a2 >= 0 && cap > 0 && a2 + cap * 2 <= x86_gsize {
+        if a2 >= 0 && cap > 0 && a2 + cap * 2 <= wsize {
             String ep = win_exe_path + "";
             if ep.len + 1 > cap { ep = ep.slice(0, cap - 1) + ""; }
             win_tfr = win_put_wide(a2, ep);
@@ -375,7 +420,7 @@ bool win_misc(String fn, i64 a1, i64 a2, i64 a3) {
         for i = 0 < n - 1; i++ { d.push(cb[i]); }
         i64 cap = a1 & 0xffffffff;
         if cap < d.len + 1 { win_tfr = d.len + 1; return true; }
-        if a2 >= 0 && a2 + (d.len + 1) * 2 <= x86_gsize { win_tfr = win_put_wide(a2, d); }
+        if a2 >= 0 && a2 + (d.len + 1) * 2 <= wsize { win_tfr = win_put_wide(a2, d); }
         return true;
     }
     return false;
@@ -383,16 +428,16 @@ bool win_misc(String fn, i64 a1, i64 a2, i64 a3) {
 
 // the program called a function through the import table: answer it, then return to the caller (the way of `ret`)
 void win_call() {
-    i64 k = (x86_rip - win_hook()) / 16;
+    i64 k = (wrip[0] - win_hook()) / 16;
     String name = "?";
     if k >= 0 && k < win_names.len { name = win_names[k]; }
-    i64 a1 = x86_r[1]; i64 a2 = x86_r[2]; i64 a3 = x86_r[8]; i64 a4 = x86_r[9];      // rcx rdx r8 r9
-    i64 sp = x86_r[4];
+    i64 a1 = wregs[1]; i64 a2 = wregs[2]; i64 a3 = wregs[8]; i64 a4 = wregs[9];      // rcx rdx r8 r9
+    i64 sp = wregs[4];
     i64 ret = 0;
     if k == 0 {                                                   // the entry function returned: its result is the exit code
         gp_close();
-        x86_running = 0;
-        x86_exit_code = x86_r[0] & 255;
+        wrun[0] = 0;
+        wexit[0] = wregs[0] & 255;
         return;
     }
     if k == 1 { wt_end(); return; }
@@ -403,9 +448,9 @@ void win_call() {
     if !is_gui { is_gui = win_same(dll, "gdi32.dll"); }
     if is_gui {
         if win_gui(fn, a1, a2, a3, a4, sp) {
-            x86_r[0] = win_tfr;
-            x86_rip = x86_rd(sp, 8);
-            x86_r[4] = sp + 8;
+            wregs[0] = win_tfr;
+            wrip[0] = win_rd(sp, 8);
+            wregs[4] = sp + 8;
             wt_idle = 0;
             if win_same(fn, "PeekMessageW") { wt_yield(); }
             return;
@@ -414,24 +459,24 @@ void win_call() {
     bool ws_close = win_same(dll, "ws2_32.dll");                  // jexcmp's close() asks first whether it is a socket
     if ws_close { ws_close = win_same(fn, "closesocket"); }
     if ws_close {
-        x86_r[0] = 0xFFFF_FFFF;                                    // SOCKET_ERROR: it is not, CloseHandle comes next
-        x86_rip = x86_rd(sp, 8);
-        x86_r[4] = sp + 8;
+        wregs[0] = 0xFFFF_FFFF;                                    // SOCKET_ERROR: it is not, CloseHandle comes next
+        wrip[0] = win_rd(sp, 8);
+        wregs[4] = sp + 8;
         return;
     }
     bool is_bcr = win_same(dll, "bcrypt.dll");
     if is_bcr { is_bcr = win_same(fn, "BCryptGenRandom"); }
     if is_bcr {      // (algorithm, buffer, size, flags): random bytes of the host (upgrade 2026-12-20); 0 = STATUS_SUCCESS
         i64 want = a3 & 0xffffffff;
-        if a2 >= 0 && a2 + want <= x86_gsize && want > 0 { Sys::random((void^)(x86_gm + a2), want); }
-        x86_r[0] = 0;
-        x86_rip = x86_rd(sp, 8);
-        x86_r[4] = sp + 8;
+        if a2 >= 0 && a2 + want <= wsize && want > 0 { Sys::random((void^)(wmem + a2), want); }
+        wregs[0] = 0;
+        wrip[0] = win_rd(sp, 8);
+        wregs[4] = sp + 8;
         return;
     }
     if !win_same(dll, "kernel32.dll") {
         jerr << host_prefix() << "the program calls " << name << " (a function of " << dll << "): only kernel32 is provided\n";
-        x86_running = 0; x86_exit_code = 127; return;
+        wrun[0] = 0; wexit[0] = 127; return;
     }
     bool f_exit = win_same(fn, "ExitProcess");
     bool f_term = win_same(fn, "TerminateProcess");
@@ -439,9 +484,9 @@ void win_call() {
     bool f_read = win_same(fn, "ReadFile");
     if f_exit || f_term {
         gp_close();
-        x86_running = 0;
-        x86_exit_code = a1 & 255;
-        if f_term { x86_exit_code = a2 & 255; }
+        wrun[0] = 0;
+        wexit[0] = a1 & 255;
+        if f_term { wexit[0] = a2 & 255; }
         return;
     } else if win_same(fn, "GetStdHandle") {                        // -10 input, -11 output, -12 error: 0x100 + the descriptor
         i64 n = a1 & 0xffffffff;
@@ -456,21 +501,21 @@ void win_call() {
     } else if f_write || f_read {   // (handle, buffer, count, &done, overlapped)
         i64 fd = a1 - 0x100;
         i64 want = a3 & 0xffffffff;
-        if !win_may(fd) || a2 < 0 || a2 + want > x86_gsize { ret = 0; }
+        if !win_may(fd) || a2 < 0 || a2 + want > wsize { ret = 0; }
         else {
             i64 got = 0;
-            if f_write { got = Sys::write(fd, (void^)(x86_gm + a2), want); }
-            else { got = Sys::read(fd, (void^)(x86_gm + a2), want); }
+            if f_write { got = Sys::write(fd, (void^)(wmem + a2), want); }
+            else { got = Sys::read(fd, (void^)(wmem + a2), want); }
             if got < 0 { ret = 0; }
             else {
                 ret = 1;
-                if a4 != 0 { x86_wr(a4, 4, got); }
+                if a4 != 0 { win_wr(a4, 4, got); }
             }
         }
     } else if win_same(fn, "GetLastError") { ret = win_lasterr; } else if win_same(fn, "VirtualAlloc") {                        // (address, size, type, protection): fresh zero memory
         i64 len = (a2 + 4095) & ~4095;
-        if len <= 0 || x86_mmap_next + len > x86_gsize - 0x1000000 { ret = 0; }
-        else { ret = x86_mmap_next; x86_mmap_next += len; }
+        if len <= 0 || wmmap[0] + len > wsize - 0x1000000 { ret = 0; }
+        else { ret = wmmap[0]; wmmap[0] += len; }
     } else if win_same(fn, "VirtualFree") { ret = 1; }
     else if win_same(fn, "CloseHandle") {
         i64 fd = a1 - 0x100;
@@ -478,7 +523,7 @@ void win_call() {
         ret = 1;
     }
     else if win_same(fn, "CreatePipe") { ret = wp_make(a1, a2); }
-    else if win_same(fn, "CreateThread") { ret = wt_create(a3, a4, x86_rd(sp + 48, 8)); }
+    else if win_same(fn, "CreateThread") { ret = wt_create(a3, a4, win_rd(sp + 48, 8)); }
     else if win_same(fn, "WaitForSingleObject") {
         i64 th = a1 - 0x300;
         if th >= 0 && th < wt_n && wt_state[th] != 2 { wt_block(); return; }
@@ -490,13 +535,13 @@ void win_call() {
     else if win_one(fn) { ret = 1; }                              // the start of a program of jexcmp: nothing to set up here
     else if win_zero(fn) { ret = 0; }
     else if win_same(fn, "GetEnvironmentStringsW") {                // no variables: two zeros
-        i64 at = x86_mmap_next; x86_mmap_next += 4096;
-        x86_wr(at, 4, 0);
+        i64 at = wmmap[0]; wmmap[0] += 4096;
+        win_wr(at, 4, 0);
         ret = at;
     }
     else if win_same(fn, "GetCommandLineW") { ret = win_cmdline(); }
-    else if win_same(fn, "MultiByteToWideChar") { ret = win_widen(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
-    else if win_same(fn, "WideCharToMultiByte") { ret = win_narrow(a3, a4, x86_rd(sp + 40, 8), x86_rd(sp + 48, 8)); }
+    else if win_same(fn, "MultiByteToWideChar") { ret = win_widen(a3, a4, win_rd(sp + 40, 8), win_rd(sp + 48, 8)); }
+    else if win_same(fn, "WideCharToMultiByte") { ret = win_narrow(a3, a4, win_rd(sp + 40, 8), win_rd(sp + 48, 8)); }
     else if win_tf(fn, a1, a2, a3) { ret = win_tfr; }          // time and folders
     else if win_misc(fn, a1, a2, a3) { ret = win_tfr; }
     else if win_same(fn, "CreateFile2") { ret = win_open(a1, a2, a4); }
@@ -505,7 +550,7 @@ void win_call() {
         ret = 0;
         if fd > 2 && win_may(fd) {
             i64 p = Sys::lseek(fd, a2, a4 & 0xffffffff);
-            if p >= 0 { ret = 1; if a3 != 0 { x86_wr(a3, 8, p); } }
+            if p >= 0 { ret = 1; if a3 != 0 { win_wr(a3, 8, p); } }
         }
     }
     else if win_same(fn, "GetFileInformationByHandleEx") {          // (handle, class, buffer, size): the entries of a folder, class 10 and 11 = FileIdBothDirectoryInfo (upgrade 2026-12-20)
@@ -513,7 +558,7 @@ void win_call() {
         i64 cls = a2 & 0xffffffff;
         i64 outp = a3; i64 outn = a4 & 0xffffffff;
         ret = 0;
-        if fd > 2 && win_may(fd) && (cls == 10 || cls == 11) && outp >= 0 && outp + outn <= x86_gsize && outn >= 112 {
+        if fd > 2 && win_may(fd) && (cls == 10 || cls == 11) && outp >= 0 && outp + outn <= wsize && outn >= 112 {
             i64 hn = outn / 6;
             if hn > 4096 { hn = 4096; }
             char^ hb = (char^)Mem::alloc(hn + 8);
@@ -528,16 +573,16 @@ void win_call() {
                     while hb[at + 19 + nl] != 0 { nl += 1; }
                     i64 rec = (104 + nl * 2 + 7) / 8 * 8;
                     if o + rec > outn { break; }
-                    for i = 0 < rec; i++ { x86_gm[outp + o + i] = 0; }
+                    for i = 0 < rec; i++ { wmem[outp + o + i] = 0; }
                     i64 ft = win_filetime();
-                    x86_wr(outp + o + 8, 8, ft); x86_wr(outp + o + 16, 8, ft); x86_wr(outp + o + 24, 8, ft); x86_wr(outp + o + 32, 8, ft);
+                    win_wr(outp + o + 8, 8, ft); win_wr(outp + o + 16, 8, ft); win_wr(outp + o + 24, 8, ft); win_wr(outp + o + 32, 8, ft);
                     i64 attr = 128;
                     if dtype == 4 { attr = 16; }
-                    x86_wr(outp + o + 56, 4, attr);
-                    x86_wr(outp + o + 60, 4, nl * 2);
-                    for i = 0 < nl; i++ { x86_gm[outp + o + 104 + i * 2] = hb[at + 19 + i]; }
-                    for i = 0 < 8; i++ { x86_gm[outp + o + 96 + i] = hb[at + i]; }
-                    if last >= 0 { x86_wr(outp + last, 4, o - last); }
+                    win_wr(outp + o + 56, 4, attr);
+                    win_wr(outp + o + 60, 4, nl * 2);
+                    for i = 0 < nl; i++ { wmem[outp + o + 104 + i * 2] = hb[at + 19 + i]; }
+                    for i = 0 < 8; i++ { wmem[outp + o + 96 + i] = hb[at + i]; }
+                    if last >= 0 { win_wr(outp + last, 4, o - last); }
                     last = o;
                     o += rec;
                     at += reclen;
@@ -551,31 +596,47 @@ void win_call() {
     else if win_same(fn, "GetFileInformationByHandle") {            // (handle, &info of 52 bytes): attributes, three times, volume, size (high, low), links, index (upgrade 2026-12-20)
         i64 fd = a1 - 0x100;
         ret = 0;
-        if fd > 2 && win_may(fd) && a2 >= 0 && a2 + 52 <= x86_gsize {
+        if fd > 2 && win_may(fd) && a2 >= 0 && a2 + 52 <= wsize {
             i64 here = Sys::lseek(fd, 0, 1);
             i64 size = Sys::lseek(fd, 0, 2);
             Sys::lseek(fd, here, 0);
             if size < 0 { size = 0; }
-            for i = 0 < 52; i++ { x86_gm[a2 + i] = 0; }
-            x86_wr(a2, 4, 128);
+            for i = 0 < 52; i++ { wmem[a2 + i] = 0; }
+            win_wr(a2, 4, 128);
             i64 ft = win_filetime();
-            x86_wr(a2 + 4, 8, ft); x86_wr(a2 + 12, 8, ft); x86_wr(a2 + 20, 8, ft);
-            x86_wr(a2 + 28, 4, 1);
-            x86_wr(a2 + 32, 4, size >> 32); x86_wr(a2 + 36, 4, size);
-            x86_wr(a2 + 40, 4, 1);
+            win_wr(a2 + 4, 8, ft); win_wr(a2 + 12, 8, ft); win_wr(a2 + 20, 8, ft);
+            win_wr(a2 + 28, 4, 1);
+            win_wr(a2 + 32, 4, size >> 32); win_wr(a2 + 36, 4, size);
+            win_wr(a2 + 40, 4, 1);
             ret = 1;
         } else { win_lasterr = 6; }
     }
     else if win_same(fn, "DeleteFileW") { ret = 0; if Fs::remove(win_wpath(a1)).is_ok() { ret = 1; } }
     else {
         jerr << host_prefix() << "the program calls " << name << ": not provided yet (simucli answers ExitProcess, GetStdHandle, WriteFile, ReadFile, GetLastError, VirtualAlloc, VirtualFree)\n";
-        x86_running = 0; x86_exit_code = 127; return;
+        wrun[0] = 0; wexit[0] = 127; return;
     }
-    x86_r[0] = ret;
-    x86_rip = x86_rd(sp, 8);                                      // return to the caller
-    x86_r[4] = sp + 8;
+    wregs[0] = ret;
+    wrip[0] = win_rd(sp, 8);                                      // return to the caller
+    wregs[4] = sp + 8;
     wt_idle = 0;
     bool y1 = win_same(fn, "Sleep");
     if !y1 { y1 = win_same(fn, "SwitchToThread"); }
     if y1 { wt_yield(); }
 }
+
+// THE LAYER AS THE CORE SEES IT (simu-guest.j): the front end installs one of these in the core (x86_set_os)
+struct SiwinPersonality impl Personality {
+    fnv init(self) { }
+    bool recognises(self, String data) { return win_is_pe64(data); }
+    fnv bind(self, GuestState^ g) { win_bind(g); }
+    fnv set_args(self, String[] args) {
+        win_args = arr(8);
+        for i in 0..args.len { win_args.push(args[i] + ""); }
+    }
+    i64 load(self, String path, String data) { return win_load(path, data); }
+    bool active(self) { return win_on == 1; }
+    i64 hook_address(self) { return win_hook(); }
+    fnv call(self) { win_call(); }
+}
+SiwinPersonality siwin_personality;

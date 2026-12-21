@@ -31,7 +31,32 @@ bool x86_pass_env;                   // the variables of this machine go to the 
 i64 x86_xl[16];                      // the registers xmm0..xmm15: the low and the high 64 bits
 i64 x86_xh[16];
 #import "simu-host"                     // the Host of the front end (simu-core)
-#import "siwin-x86"                      // the Windows layer: a PE file, and the kernel32 functions it calls (a part of its own)
+#import "simu-guest"                    // GuestState and Personality: where the core and an OS layer meet (simu-core); the OS layer itself is installed by the front end
+
+// THE OS LAYER (a Personality, simu-guest.j), installed by the front end with x86_set_os; null: only Linux programs run
+Personality^ x86_os;
+i64 x86_os_on;                       // 1 when the program that runs is run by the layer (read for every instruction: a plain cell, not a call)
+i64 x86_os_hook;                     // the address of the page of hooks of the layer
+GuestState x86_guest;                // what is lent to the layer: pointers to the cells of this core
+
+void x86_set_os(Personality^ p) { x86_os = p; x86_os_on = 0; }
+
+// the cells that the layer reads and writes (the memory is mapped before this is called)
+void x86_guest_fill() {
+    x86_guest.mem = x86_gm;
+    x86_guest.size = x86_gsize;
+    x86_guest.regs = (i64^)@x86_r[0];
+    x86_guest.rip = (i64^)@x86_rip;
+    x86_guest.fsbase = (i64^)@x86_fsbase;
+    x86_guest.running = (i64^)@x86_running;
+    x86_guest.exit_code = (i64^)@x86_exit_code;
+    x86_guest.brk_start = (i64^)@x86_brk_start;
+    x86_guest.brk_cur = (i64^)@x86_brk_cur;
+    x86_guest.mmap_next = (i64^)@x86_mmap_next;
+}
+
+// true when the installed layer says that the bytes are a program for it
+bool x86_os_knows(String data) { return x86_os != null && x86_os^.recognises(data); }
 
 void x86_fault(String msg) {
     jerr << host_prefix() << msg << " at rip=0x" << tohex(x86_rip) << "\n";
@@ -1788,11 +1813,17 @@ i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bo
     Result<String, Error> pr = Fs::read_bytes(path);
     bool is_pe = false;
     String pdata = "";
-    if pr.is_ok() { pdata = pr.unwrap(); is_pe = win_is_pe64(pdata); }
+    if pr.is_ok() { pdata = pr.unwrap(); is_pe = x86_os_knows(pdata); }
     if is_pe {
-        win_args = arr(8);
-        for i = first + 1 < args.len; i++ { win_args.push(args[i] + ""); }
-        if win_load(path, pdata) == 0 { return 0; }
+        String[] os_args = arr(8);
+        for i = first + 1 < args.len; i++ { os_args.push(args[i] + ""); }
+        x86_guest_fill();
+        x86_os^.bind(@x86_guest);
+        x86_os^.set_args(os_args);
+        if x86_os^.load(path, pdata) == 0 { return 0; }
+        x86_os_on = 0;
+        if x86_os^.active() { x86_os_on = 1; }
+        x86_os_hook = x86_os^.hook_address();
     } else {
         if x86_load_elf(path, args, first) == 0 { return 0; }
     }
@@ -1821,7 +1852,7 @@ i64 x86_go() {
     while x86_running == 1 {
         if (x86_icount & 1023) == 0 && std_sig_seen[2] == 1 { x86_running = 0; why = 3; break; }
         if x86_trace == 1 { x86_trace_line(); }
-        if win_on == 1 && x86_rip >= win_hook() && x86_rip < win_hook() + 4096 { win_call(); } else { x86_step(); }
+        if x86_os_on == 1 && x86_rip >= x86_os_hook && x86_rip < x86_os_hook + 4096 { x86_os^.call(); } else { x86_step(); }
         x86_icount += 1;
         if x86_ilimit > 0 && x86_icount >= x86_ilimit { x86_running = 0; why = 2; }
     }
@@ -1870,7 +1901,7 @@ i64 x86_machine_of(String path) {
     Result<String, Error> rr = Fs::read_bytes(path);
     if rr.is_err() { return 0; }
     String f = rr.unwrap();
-    if win_is_pe64(f) { return 0x3e; }                          // a Windows program of x86-64 runs on this core too
+    if x86_os_knows(f) { return 0x3e; }                          // a Windows program of x86-64 runs on this core too
     if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { return 0; }
     return ((f[19] & 255) << 8) | (f[18] & 255);
 }

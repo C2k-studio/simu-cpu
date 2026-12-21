@@ -22,11 +22,11 @@ bool px_open(String path, String[] args) {
 }
 
 bool px_ended() { return x86_running == 0; }
-bool px_windows() { return win_on == 1; }
+bool px_windows() { return x86_os_on == 1; }
 
 // one instruction (a call into siwin counts as one)
 void px_one() {
-    if win_on == 1 && x86_rip >= win_hook() && x86_rip < win_hook() + 4096 { win_call(); } else { x86_step(); }
+    if x86_os_on == 1 && x86_rip >= x86_os_hook && x86_rip < x86_os_hook + 4096 { x86_os^.call(); } else { x86_step(); }
     x86_icount += 1;
 }
 

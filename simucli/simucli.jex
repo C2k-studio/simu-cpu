@@ -8,6 +8,7 @@
 #import "simu-arm64"                  // the engine of ARM64: the folder simu-arm64 of this repository (build.sh gives its place with -I)
 #import <menu>
 #import "simu-x86"                   // the x86-64 core of the engine (it came from the tool jx86)
+#import "siwin-x86"                  // the Windows layer: this front end installs it in the core (x86_set_os in main): the core does not know it
 #import "simu-pc"                      // the PC board: a real-mode core that runs a boot sector (docs/pc-boot.md)
 
 bool g_eof;
@@ -1991,6 +1992,8 @@ i64 do_setup() {
 }
 
 i64 main() {
+    siwin_personality.init();
+    x86_set_os(@siwin_personality);                       // the Windows layer and the x86-64 core meet only here (simu-core/simu-guest.j)
     host_name = "simucli";                          // the engine writes its messages with this name and reads its options from SIMUCLI_NAME (simu-core/host.j)
     host_env = "SIMUCLI_";
     // the command was called simu86 before 0.5.0: a link or a copy with that name says so once, then works as simucli
