@@ -20,6 +20,7 @@ simucli stats prog-x86    # run it and say what kinds of instructions it did, an
 simucli trace prog-x86 20 # the address and the bytes of the first 20 instructions
 simucli info FILE         # what a program file is, and whether simucli can run it
 simucli map               # the memory map of the empty machine: RAM, the devices and their registers
+simucli pc BOOT.img        # run a PC boot sector (real mode, BIOS in the simulator; the first steps of a PC)
 simucli cpus              # what each CPU can do
 simucli demo                     # a small machine is built, run and explained
 simucli examples/hello.jex       # build and run a program for the empty machine
