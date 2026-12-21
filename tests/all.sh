@@ -22,24 +22,26 @@ done
 # the graphics programs t24x (a clock or a random number in the picture) are not compared: their output changes from run to run
 # the programs of the kit through simucli: Linux x86-64 (the user mode core) and Windows (the Windows layer)
 if [ -d "$KIT/linux" ]; then
-    n=0; good=0; badk=0; : > _out/all/kit_linux.pass
+    n=0; good=0; badk=0; : > _out/all/kit_linux.pass; : > _out/all/kit_linux.tried
     for p in $(cat "$KIT/linux/list.txt"); do
         n=$((n+1)); [ $((n % STEP)) -eq 0 ] || continue
+        echo "$p" >> _out/all/kit_linux.tried
         if timeout 60 "$S" run "$KIT/linux/$p" < /dev/null 2>/dev/null | cmp -s - "$KIT/expect/$p.out"; then good=$((good+1)); echo "$p" >> _out/all/kit_linux.pass; else badk=$((badk+1)); fi
     done
     echo "kit Linux through simucli: $good passed, $badk different (every ${STEP}th program)"
     if [ -f tests/golden/kit_linux.pass ]; then
-        sort -o _out/all/kit_linux.pass _out/all/kit_linux.pass; miss=$(comm -23 tests/golden/kit_linux.pass _out/all/kit_linux.pass | grep -v "^t24[0-9]_" | head -3 | tr '\n' ' ')
+        sort -o _out/all/kit_linux.pass _out/all/kit_linux.pass; sort -o _out/all/kit_linux.tried _out/all/kit_linux.tried; miss=$(comm -23 tests/golden/kit_linux.pass _out/all/kit_linux.pass | comm -12 - _out/all/kit_linux.tried | grep -v "^t24[0-9]_" | head -3 | tr '\n' ' ')
         [ -z "$miss" ]; res $? "kit Linux: nothing that passed in the baseline fails now ${miss:+(first: $miss)}"
     else cp _out/all/kit_linux.pass tests/golden/kit_linux.pass; echo "baseline written: tests/golden/kit_linux.pass"; fi
-    n=0; good=0; badk=0; : > _out/all/kit_win.pass
+    n=0; good=0; badk=0; : > _out/all/kit_win.pass; : > _out/all/kit_win.tried
     for p in $(cat "$KIT/win/list.txt"); do
         n=$((n+1)); [ $((n % STEP)) -eq 0 ] || continue
+        echo "$p" >> _out/all/kit_win.tried
         if ( cd "$KIT/win" && timeout 60 "$OLDPWD/$S" run "./$p.exe" < /dev/null 2>/dev/null ) | cmp -s - "$KIT/expect/$p.out"; then good=$((good+1)); echo "$p" >> _out/all/kit_win.pass; else badk=$((badk+1)); fi
     done
     echo "kit Windows through simucli: $good passed, $badk different (every ${STEP}th program)"
     if [ -f tests/golden/kit_win.pass ]; then
-        sort -o _out/all/kit_win.pass _out/all/kit_win.pass; miss=$(comm -23 tests/golden/kit_win.pass _out/all/kit_win.pass | grep -v "^t24[0-9]_" | head -3 | tr '\n' ' ')
+        sort -o _out/all/kit_win.pass _out/all/kit_win.pass; sort -o _out/all/kit_win.tried _out/all/kit_win.tried; miss=$(comm -23 tests/golden/kit_win.pass _out/all/kit_win.pass | comm -12 - _out/all/kit_win.tried | grep -v "^t24[0-9]_" | head -3 | tr '\n' ' ')
         [ -z "$miss" ]; res $? "kit Windows: nothing that passed in the baseline fails now ${miss:+(first: $miss)}"
     else cp _out/all/kit_win.pass tests/golden/kit_win.pass; echo "baseline written: tests/golden/kit_win.pass"; fi
 else echo "kit: not found ($KIT): the programs of the kit are not run (KIT=folder)"; fi
