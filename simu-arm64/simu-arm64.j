@@ -1100,6 +1100,29 @@ void sm_do_fp(i64 w) {
     i64 rm = (w >> 16) & 31;
     i64 t1 = type & 1;
     if ((w >> 21) & 1) == 0 && ((w >> 24) & 1) == 0 {
+        i64 sfx = (w >> 31) & 1; i64 fopc = (w >> 16) & 7; i64 fbits = 64 - ((w >> 10) & 63);
+        double scale = 1.0; for k in 0..fbits { scale = scale * 2.0; }
+        if fopc == 2 || fopc == 3 {                                    // scvtf, ucvtf: an integer with fbits fraction bits to a float
+            i64 iv = sm_getx(rn, sfx); double d = 0.0;
+            if fopc == 2 { if sfx == 0 { iv = sm_sx(iv, 32); } d = (double)iv; }
+            else if sfx == 0 || iv >= 0 { d = (double)iv; } else { d = 2.0 * (double)(sm_lsr(iv, 1) | (iv & 1)); }
+            sm_fset(rd, d / scale, t1);
+            return;
+        }
+        if fopc == 0 || fopc == 1 {                                    // fcvtzs, fcvtzu: a float to an integer with fbits fraction bits, towards zero, saturating
+            double x = sm_fget(rn, t1) * scale; i64 r = 0;
+            if x == x {
+                if fopc == 0 {
+                    if sfx == 1 { if x >= 9.223372036854775807e18 { r = 0x7FFFFFFFFFFFFFFF; } else if x <= -9.223372036854775808e18 { r = 1 << 63; } else { r = (i64)x; } }
+                    else { if x >= 2147483647.0 { r = 2147483647; } else if x <= -2147483648.0 { r = 0 - 2147483648; } else { r = (i64)x; } }
+                } else if x > 0.0 {
+                    if sfx == 1 { if x >= 1.8446744073709552e19 { r = 0 - 1; } else if x >= 9.223372036854775808e18 { r = ((i64)(x - 9.223372036854775808e18)) + (1 << 63); } else { r = (i64)x; } }
+                    else { if x >= 4294967295.0 { r = 0xFFFFFFFF; } else { r = (i64)x; } }
+                }
+            }
+            sm_setx(rd, r, sfx);
+            return;
+        }
         sm_bad(w, "fixed-point conversion");
         return;
     }
@@ -2259,11 +2282,36 @@ bool sm_do_vec(i64 w) {
 
 // ---------------------------------------------------------------- more NEON: two-register misc (rev, cls, clz, not, rbit, abs, neg, xtn), permutes (zip, uzp, trn, ext), shifts by an immediate (shl, sshr, ushr, ssra, usra, sli, sri, shrn, sshll, ushll)
 i64 sm_clz_bits(i64 x, i64 b) { i64 n = 0; for k in 0..b { if ((x >> (b - 1 - k)) & 1) == 1 { return n; } n += 1; } return n; }
+bool sm_scvt_ok(i64 w) { i64 opc = (w >> 12) & 31; i64 b23 = (w >> 23) & 1; if opc == 27 { return b23 == 1; } return b23 == 0; }
 bool sm_do_vec2(i64 w) {
     i64 rd = w & 31; i64 rn = (w >> 5) & 31; i64 rm = (w >> 16) & 31;
     i64 q = (w >> 30) & 1; i64 u = (w >> 29) & 1; i64 size = (w >> 22) & 3;
     sm_vlo = 0; sm_vhi = 0;
+    if (w & 0xDF3E0C00) == 0x5E200800 && (((w >> 12) & 31) == 27 || ((w >> 12) & 31) == 29) && sm_scvt_ok(w) {   // scalar fcvtzs / fcvtzu (opcode 27, size 1x), scvtf / ucvtf (opcode 29, size 0x) on S and D registers
+        i64 dbl = (w >> 22) & 1; i64 opc = (w >> 12) & 31; i64 un = (w >> 29) & 1;
+        i64 v = sm_VL[rn];
+        if opc == 27 {
+            double x = 0.0; if dbl == 1 { x = Math::from_bits(v); } else { x = sm_s_to_d(v & 0xFFFFFFFF); }
+            i64 r = 0;
+            if x == x {
+                if un == 0 {
+                    if dbl == 1 { if x >= 9.223372036854775807e18 { r = 0x7FFFFFFFFFFFFFFF; } else if x <= -9.223372036854775808e18 { r = 1 << 63; } else { r = (i64)x; } }
+                    else { if x >= 2147483647.0 { r = 2147483647; } else if x <= -2147483648.0 { r = 0 - 2147483648; } else { r = (i64)x; } r = r & 0xFFFFFFFF; }
+                } else {
+                    if x <= 0.0 { r = 0; }
+                    else if dbl == 1 { if x >= 1.8446744073709552e19 { r = 0 - 1; } else if x >= 9.223372036854775808e18 { r = ((i64)(x - 9.223372036854775808e18)) + (1 << 63); } else { r = (i64)x; } }
+                    else { if x >= 4294967295.0 { r = 0xFFFFFFFF; } else { r = (i64)x; } }
+                }
+            }
+            sm_VL[rd] = r; sm_VH[rd] = 0; return true;
+        }
+        double d = 0.0;
+        if dbl == 1 { if un == 0 { d = (double)v; } else if v >= 0 { d = (double)v; } else { d = 2.0 * (double)(sm_lsr(v, 1) | (v & 1)); } sm_VL[rd] = Math::to_bits(d); }
+        else { i64 iv = v & 0xFFFFFFFF; if un == 0 { iv = sm_sx(iv, 32); } d = (double)iv; sm_VL[rd] = sm_d_to_s(d) & 0xFFFFFFFF; }
+        sm_VH[rd] = 0; return true;
+    }
     if (w & 0xFFFF0C00) == 0x4E280800 { return sm_do_aes(w); }
+    if (w & 0xFFE08C00) == 0x5E000000 || (w & 0xFFFFFC00) == 0x5E280800 || (w & 0xFFFFFC00) == 0x5E281800 || (w & 0xFFFFFC00) == 0x5E282800 { return sm_do_sha(w); }
     if (w & 0x9F3E0C00) == 0x0E200800 {                                      // two-register misc
         i64 opc = (w >> 12) & 31; i64 b = 8 << size; i64 n = (64 << q) / b;
         if opc == 18 && u == 0 {                                              // xtn, xtn2
@@ -2409,6 +2457,74 @@ bool sm_do_aes(i64 w) {
     for i in 0..16 { sm_put(i, 8, st[i]); }
     sm_vdone(rd, 1);
     return true;
+}
+
+// ---------------------------------------------------------------- SHA-1 and SHA-256 instructions of ARM64: sha1c/p/m, sha1h, sha1su0/1, sha256h, sha256h2, sha256su0/1 (the words of the Arm manual pseudocode)
+i64 sm_rol32(i64 x, i64 n) { x = x & 0xFFFFFFFF; return ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF; }
+i64 sm_ror32(i64 x, i64 n) { return sm_rol32(x, 32 - n); }
+void sm_sha_put(i64 rd, i64^ e) { sm_vlo = (e[0] & 0xFFFFFFFF) | (e[1] << 32); sm_vhi = (e[2] & 0xFFFFFFFF) | (e[3] << 32); sm_vdone(rd, 1); }
+bool sm_do_sha(i64 w) {
+    i64 rd = w & 31; i64 rn = (w >> 5) & 31; i64 rm = (w >> 16) & 31;
+    i64 x[4]; i64 y[4]; i64 ww[4]; i64 r[4];
+    if (w & 0xFFFFFC00) == 0x5E280800 || (w & 0xFFFFFC00) == 0x5E281800 || (w & 0xFFFFFC00) == 0x5E282800 {
+        i64 k = (w >> 12) & 15;
+        for i in 0..4 { x[i] = sm_lane(rd, i, 32); y[i] = sm_lane(rn, i, 32); }
+        if k == 0 { for i in 0..4 { r[i] = 0; } r[0] = sm_rol32(y[0], 30); sm_sha_put(rd, @r[0]); return true; }                  // sha1h Sd, Sn
+        if k == 1 {                                                                                                          // sha1su1: T = Vd xor (Vn >> 32)
+            i64 t[4]; for i in 0..4 { t[i] = x[i]; if i < 3 { t[i] = t[i] xor y[i + 1]; } }
+            r[0] = sm_rol32(t[0], 1); r[1] = sm_rol32(t[1], 1); r[2] = sm_rol32(t[2], 1); r[3] = sm_rol32(t[3], 1) xor sm_rol32(t[0], 2);
+            sm_sha_put(rd, @r[0]); return true;
+        }
+        for i in 0..4 {                                                                                                      // sha256su0: T = Vn[0] : Vd[3..1]
+            i64 t = 0; if i < 3 { t = x[i + 1]; } else { t = y[0]; }
+            r[i] = (x[i] + (sm_ror32(t, 7) xor sm_ror32(t, 18) xor (t >> 3))) & 0xFFFFFFFF;
+        }
+        sm_sha_put(rd, @r[0]); return true;
+    }
+    i64 opc = (w >> 12) & 7;
+    for i in 0..4 { x[i] = sm_lane(rd, i, 32); y[i] = sm_lane(rn, i, 32); ww[i] = sm_lane(rm, i, 32); }
+    if opc <= 2 {                                                                                                            // sha1c, sha1p, sha1m: X = Qd, Y = Sn, W = Vm
+        i64 yy = y[0];
+        for e in 0..4 {
+            i64 f = 0;
+            i64 b = x[1]; i64 c = x[2]; i64 d = x[3];
+            if opc == 0 { f = (b & c) xor ((~b) & d); } else if opc == 1 { f = b xor c xor d; } else { f = (b & c) xor (b & d) xor (c & d); }
+            yy = (yy + sm_rol32(x[0], 5) + (f & 0xFFFFFFFF) + ww[e]) & 0xFFFFFFFF;
+            x[1] = sm_rol32(x[1], 30);
+            i64 top = x[3];                                                                                                  // <Y, X> = ROL(Y : X, 32)
+            x[3] = x[2]; x[2] = x[1]; x[1] = x[0]; x[0] = yy; yy = top;
+        }
+        sm_sha_put(rd, @x[0]); return true;
+    }
+    if opc == 3 {                                                                                                            // sha1su0: (Vn<63:0> : Vd<127:64>) xor Vd xor Vm
+        i64 t[4]; t[0] = x[2]; t[1] = x[3]; t[2] = y[0]; t[3] = y[1];
+        for i in 0..4 { r[i] = t[i] xor x[i] xor ww[i]; }
+        sm_sha_put(rd, @r[0]); return true;
+    }
+    if opc == 4 || opc == 5 {                                                                                                // sha256h (X = Qd, Y = Qn) and sha256h2 (X = Qn, Y = Qd)
+        i64 xs[4]; i64 ys[4];
+        for i in 0..4 { if opc == 4 { xs[i] = x[i]; ys[i] = y[i]; } else { xs[i] = y[i]; ys[i] = x[i]; } }
+        for e in 0..4 {
+            i64 chs = (ys[0] & ys[1]) xor ((~ys[0]) & ys[2]);
+            i64 maj = (xs[0] & xs[1]) xor (xs[0] & xs[2]) xor (xs[1] & xs[2]);
+            i64 t = (ys[3] + (sm_ror32(ys[0], 6) xor sm_ror32(ys[0], 11) xor sm_ror32(ys[0], 25)) + (chs & 0xFFFFFFFF) + ww[e]) & 0xFFFFFFFF;
+            xs[3] = (t + xs[3]) & 0xFFFFFFFF;
+            ys[3] = (t + (sm_ror32(xs[0], 2) xor sm_ror32(xs[0], 13) xor sm_ror32(xs[0], 22)) + (maj & 0xFFFFFFFF)) & 0xFFFFFFFF;
+            i64 ox3 = xs[3]; i64 oy3 = ys[3];                                                                                // <Y, X> = ROL(Y : X, 32): the words move up by one, the top word of Y comes to X0
+            xs[3] = xs[2]; xs[2] = xs[1]; xs[1] = xs[0]; xs[0] = oy3;
+            ys[3] = ys[2]; ys[2] = ys[1]; ys[1] = ys[0]; ys[0] = ox3;
+        }
+        if opc == 4 { sm_sha_put(rd, @xs[0]); } else { sm_sha_put(rd, @ys[0]); }
+        return true;
+    }
+    if opc == 6 {                                                                                                            // sha256su1: Vd, Vn, Vm
+        i64 t0[4]; t0[0] = y[1]; t0[1] = y[2]; t0[2] = y[3]; t0[3] = ww[0];                                                  // T0 = Vm<31:0> : Vn<127:32>
+        i64 t1[2]; t1[0] = ww[2]; t1[1] = ww[3];
+        for e in 0..2 { i64 v = t1[e]; r[e] = (x[e] + (sm_ror32(v, 17) xor sm_ror32(v, 19) xor (v >> 10)) + t0[e]) & 0xFFFFFFFF; }
+        for e in 2..4 { i64 v = r[e - 2]; r[e] = (x[e] + (sm_ror32(v, 17) xor sm_ror32(v, 19) xor (v >> 10)) + t0[e]) & 0xFFFFFFFF; }
+        sm_sha_put(rd, @r[0]); return true;
+    }
+    return false;
 }
 
 void sm_step() {
