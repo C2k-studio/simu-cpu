@@ -2631,6 +2631,143 @@ bool sm_do_vec3(i64 w) {
     return false;
 }
 
+// ---------------------------------------------------------------- NEON floating point, the rest: two-register (abs, neg, sqrt, convert, round, estimate, compare with zero), three-same (pairwise, compare, maxnm, recps, mulx), by element, across lanes, fcvtn / fcvtl, scalar faddp
+// (frecpe and frsqrte give the exact 1/x and 1/sqrt(x), not the 8 bit estimate of a chip: a program that does the Newton steps (frecps, frsqrts) gets the right result)
+double sm_h2d(i64 h) {
+    i64 sg = (h >> 15) & 1; i64 e = (h >> 10) & 31; i64 m = h & 1023;
+    if e == 31 { return Math::from_bits((sg << 63) | (2047 << 52) | (m << 42)); }
+    if e == 0 { double v = (double)m * 5.960464477539063e-8; if sg == 1 { v = 0.0 - v; } return v; }
+    return Math::from_bits((sg << 63) | ((e - 15 + 1023) << 52) | (m << 42));
+}
+i64 sm_d2h(double d) {                                                       // double to half float, round to nearest even
+    i64 fb = sm_d_to_s(d) & 0xFFFFFFFF;
+    i64 sg = (fb >> 31) & 1; i64 e = (fb >> 23) & 255; i64 m = fb & 0x7fffff; i64 hs = sg << 15;
+    if e == 255 { if m == 0 { return hs | 0x7c00; } return hs | 0x7e00 | (m >> 13); }
+    i64 ex = e - 127 + 15;
+    if ex >= 31 { return hs | 0x7c00; }
+    if ex <= 0 {
+        i64 full = m | 0x800000; i64 sh = 14 - ex;
+        if sh > 24 || e == 0 { return hs; }
+        i64 h = sm_lsr(full, sh); i64 rem = full & ((1 << sh) - 1); i64 half = 1 << (sh - 1);
+        if rem > half || (rem == half && (h & 1) == 1) { h = h + 1; }
+        return hs | h;
+    }
+    i64 h = (ex << 10) | (m >> 13); i64 rem = m & 0x1fff;
+    if rem > 4096 || (rem == 4096 && (h & 1) == 1) { h = h + 1; }
+    return hs | h;
+}
+bool sm_do_vec4(i64 w) {
+    i64 rd = w & 31; i64 rn = (w >> 5) & 31; i64 rm = (w >> 16) & 31;
+    i64 q = (w >> 30) & 1; i64 u = (w >> 29) & 1; i64 a = (w >> 23) & 1; i64 sz = (w >> 22) & 1;
+    sm_vlo = 0; sm_vhi = 0;
+    if (w & 0xFFBFFC00) == 0x7E30D800 {                                       // faddp Sd / Dd, Vn.2S / 2D
+        i64 b = 32 << sz;
+        double r = sm_vf(sm_lane(rn, 0, b), b) + sm_vf(sm_lane(rn, 1, b), b);
+        sm_VL[rd] = sm_vb(r, b) & sm_ones(b); sm_VH[rd] = 0; return true;
+    }
+    i64 b = 32 << sz; i64 n = (64 << q) / b;
+    if (w & 0x9F3E0C00) == 0x0E200800 {                                       // two-register, floating point
+        i64 opc = (w >> 12) & 31;
+        if opc == 22 && u == 0 && a == 0 {                                    // fcvtn, fcvtn2: Vn.4S -> Vd.4H, Vn.2D -> Vd.2S
+            i64 db = 16 << sz; i64 h = 64 / db;
+            if q == 1 { sm_vlo = sm_VL[rd]; sm_vhi = sm_VH[rd]; }
+            for i in 0..h { double x = sm_vf(sm_lane(rn, i, 2 * db), 2 * db); i64 v = 0; if db == 16 { v = sm_d2h(x); } else { v = sm_d_to_s(x) & 0xFFFFFFFF; } sm_put(i + q * h, db, v); }
+            sm_vdone(rd, 1); if q == 0 { sm_VH[rd] = 0; }
+            return true;
+        }
+        if opc == 23 && u == 0 && a == 0 {                                    // fcvtl, fcvtl2: Vn.4H -> Vd.4S, Vn.2S -> Vd.2D
+            i64 sb = 16 << sz; i64 h = 64 / (2 * sb);
+            for i in 0..(64 / sb / 2 * 2 / 2 + 0) { }
+            i64 cnt = 64 / (2 * sb) * 1; cnt = 128 / (2 * sb);
+            for i in 0..cnt { i64 e = sm_lane(rn, i + q * cnt, sb); double x = 0.0; if sb == 16 { x = sm_h2d(e); } else { x = sm_vf(e, 32); } sm_put(i, 2 * sb, sm_vb(x, 2 * sb)); }
+            sm_vdone(rd, 1); h = h + 0; return true;
+        }
+        if opc == 22 && u == 1 && a == 0 && sz == 1 {                         // fcvtxn (round to odd is done as round to nearest: the last bit of the result may differ)
+            i64 h = 2; if q == 1 { sm_vlo = sm_VL[rd]; sm_vhi = sm_VH[rd]; }
+            for i in 0..h { sm_put(i + q * h, 32, sm_d_to_s(sm_vf(sm_lane(rn, i, 64), 64)) & 0xFFFFFFFF); }
+            sm_vdone(rd, 1); if q == 0 { sm_VH[rd] = 0; }
+            return true;
+        }
+        if sz == 1 && q == 0 { return false; }
+        bool known = false; i64 sf = 0; if b == 64 { sf = 1; }
+        for i in 0..n {
+            i64 raw = sm_lane(rn, i, b); double x = sm_vf(raw, b); double r = 0.0; i64 ir = 0; bool isint = false; known = true;
+            if opc == 15 && a == 1 { if u == 0 { r = x; if x < 0.0 || (x == 0.0 && (raw >> (b - 1)) == 1) { r = 0.0 - x; } } else { r = 0.0 - x; } if u == 0 { ir = raw & (sm_ones(b - 1)); isint = true; } else { ir = raw xor (1 << (b - 1)); isint = true; } }
+            else if opc == 31 && u == 1 && a == 1 { r = Math::sqrt(x); }
+            else if opc == 29 && a == 0 { isint = false; if u == 0 { r = (double)sm_sx(raw, b); } else if b == 64 && raw < 0 { r = 2.0 * (double)(sm_lsr(raw, 1) | (raw & 1)); } else { r = (double)raw; } }
+            else if opc == 26 || opc == 27 || (opc == 28 && a == 0) {                      // fcvtn, fcvtp (26), fcvtm, fcvtz (27), fcvta (28): round, then to an integer, saturating
+                double t = x;
+                if opc == 26 && a == 0 { t = sm_fround_even(x); } else if opc == 26 { t = sm_fceil(x); } else if opc == 27 && a == 0 { t = sm_ffloor(x); } else if opc == 27 { t = sm_ftrunc(x); } else { t = sm_fround_away(x); }
+                ir = sm_f_to_int(t, sf, u == 1); isint = true;
+            }
+            else if opc == 24 || opc == 25 {
+                if u == 0 && a == 0 && opc == 24 { r = sm_fround_even(x); } else if u == 0 && a == 0 { r = sm_ffloor(x); }
+                else if u == 0 && a == 1 && opc == 24 { r = sm_fceil(x); } else if u == 0 && a == 1 { r = sm_ftrunc(x); }
+                else if u == 1 && a == 0 && opc == 24 { r = sm_fround_away(x); } else if u == 1 { r = sm_fround_even(x); }
+            }
+            else if opc == 29 && a == 1 && u == 0 { r = 1.0 / x; }
+            else if opc == 29 && a == 1 && u == 1 { r = 1.0 / Math::sqrt(x); }
+            else if opc >= 12 && opc <= 14 && a == 1 {                         // compare with 0.0: 12 gt / ge, 13 eq / le, 14 lt
+                bool t = false;
+                if opc == 12 && u == 0 { t = x > 0.0; } else if opc == 12 { t = x >= 0.0; } else if opc == 13 && u == 0 { t = x == 0.0; } else if opc == 13 { t = x <= 0.0; } else if u == 0 { t = x < 0.0; } else { return false; }
+                if t { ir = 0 - 1; } isint = true;
+            }
+            else { known = false; return false; }
+            if isint { sm_put(i, b, ir); } else { sm_put(i, b, sm_vb(r, b)); }
+        }
+        sm_vdone(rd, q); return known;
+    }
+    if (w & 0x9F200400) == 0x0E200400 {                                       // three-same, floating point (the opcodes of the older code are done earlier)
+        i64 opc = (w >> 11) & 31;
+        if opc < 24 { return false; }
+        if opc == 26 && u == 1 && a == 0 {                                     // faddp
+            if sz == 1 && q == 0 { return false; }
+        for i in 0..n { i64 j = i; i64 src = rn; if i >= n / 2 { j = i - n / 2; src = rm; } sm_put(i, b, sm_vb(sm_vf(sm_lane(src, 2 * j, b), b) + sm_vf(sm_lane(src, 2 * j + 1, b), b), b)); }
+            sm_vdone(rd, q); return true;
+        }
+        if opc == 30 && u == 1 {                                               // fmaxp (a = 0), fminp (a = 1)
+            for i in 0..n { i64 j = i; i64 src = rn; if i >= n / 2 { j = i - n / 2; src = rm; } double x = sm_vf(sm_lane(src, 2 * j, b), b); double y = sm_vf(sm_lane(src, 2 * j + 1, b), b); double r = x; if a == 0 { if y > x { r = y; } } else { if y < x { r = y; } } sm_put(i, b, sm_vb(r, b)); }
+            sm_vdone(rd, q); return true;
+        }
+        for i in 0..n {
+            double x = sm_vf(sm_lane(rn, i, b), b); double y = sm_vf(sm_lane(rm, i, b), b); double r = 0.0; i64 ir = 0; bool isint = false; bool isnan = x != x || y != y;
+            if opc == 24 && u == 0 { if x != x { r = y; } else if y != y { r = x; } else if a == 0 { r = x; if y > x { r = y; } } else { r = x; if y < x { r = y; } } }
+            else if opc == 28 && u == 0 && a == 0 { if !isnan && x == y { ir = 0 - 1; } isint = true; }
+            else if opc == 28 && u == 1 && a == 0 { if !isnan && x >= y { ir = 0 - 1; } isint = true; }
+            else if opc == 28 && u == 1 && a == 1 { if !isnan && x > y { ir = 0 - 1; } isint = true; }
+            else if (opc == 29 && u == 1) { double ax = x; if ax < 0.0 { ax = 0.0 - ax; } double ay = y; if ay < 0.0 { ay = 0.0 - ay; } if a == 0 { if !isnan && ax >= ay { ir = 0 - 1; } } else { if !isnan && ax > ay { ir = 0 - 1; } } isint = true; }
+            else if opc == 31 && u == 0 && a == 0 { r = 2.0 - x * y; }
+            else if opc == 31 && u == 0 && a == 1 { r = (3.0 - x * y) / 2.0; }
+            else if opc == 27 && u == 0 && a == 0 { r = x * y; }
+            else { return false; }
+            if isint { sm_put(i, b, ir); } else { sm_put(i, b, sm_vb(r, b)); }
+        }
+        sm_vdone(rd, q); return true;
+    }
+    if (w & 0x9F000400) == 0x0F000000 && sz >= 0 && ((w >> 22) & 3) >= 2 {   // by element: fmla, fmls, fmul, fmulx
+        i64 opc = (w >> 12) & 15; i64 size = (w >> 22) & 3;
+        if !(opc == 1 || opc == 5 || opc == 9) { return false; }
+        i64 bb = 32; i64 idx = (((w >> 11) & 1) << 1) | ((w >> 21) & 1); if size == 3 { bb = 64; idx = (w >> 11) & 1; }
+        i64 rmm = ((w >> 20) & 1) << 4 | rm; if size != 3 { rmm = (((w >> 20) & 1) << 4) | (rm & 15); }
+        double y = sm_vf(sm_lane(rmm & 31, idx, bb), bb);
+        i64 nn = (64 << q) / bb; if bb == 64 && q == 0 { return false; }
+        for i in 0..nn {
+            double x = sm_vf(sm_lane(rn, i, bb), bb); double r = x * y;
+            if opc == 1 { r = sm_vf(sm_lane(rd, i, bb), bb) + x * y; } else if opc == 5 { r = sm_vf(sm_lane(rd, i, bb), bb) - x * y; }
+            sm_put(i, bb, sm_vb(r, bb));
+        }
+        sm_vdone(rd, q); return true;
+    }
+    if (w & 0x9F3E0C00) == 0x0E300800 {                                       // fmaxv, fminv, fmaxnmv, fminnmv (4S only)
+        i64 opc = (w >> 12) & 31;
+        if !(u == 1 && (opc == 15 || opc == 12) && sz == 0 && q == 1) { return false; }
+        double acc = sm_vf(sm_lane(rn, 0, 32), 32);
+        for i in 1..4 { double x = sm_vf(sm_lane(rn, i, 32), 32); if a == 0 { if x > acc || acc != acc { acc = x; } } else { if x < acc || acc != acc { acc = x; } } }
+        sm_VL[rd] = sm_vb(acc, 32) & 0xFFFFFFFF; sm_VH[rd] = 0; return true;
+    }
+    return false;
+}
+
 void sm_step() {
     if sm_sysmode { if sm_check_irq() { sm_pc = sm_next_pc; } }
     i64 w = 0;
@@ -2656,7 +2793,7 @@ void sm_step() {
     else if (op0 & 5) == 4 { sm_do_loadstore(w); }         // x1x0: loads and stores
     else if (op0 & 7) == 5 { sm_do_dp_register(w); }       // x101: data processing, register
     else if (w & 0x7E000000) == 0x1E000000 { sm_do_fp(w); }                  // scalar floating point
-    else if !sm_do_vec(w) { if !sm_do_vec2(w) { if !sm_do_vec3(w) { sm_bad(w, "vector instruction"); } } }
+    else if !sm_do_vec(w) { if !sm_do_vec2(w) { if !sm_do_vec3(w) { if !sm_do_vec4(w) { sm_bad(w, "vector instruction"); } } } }
     if sm_aborted { sm_aborted = false; }                       // a failed access: next_pc is the vector (the instruction is tried again after eret)
     if sm_s86_broke { return; }                              // pc stays on the instruction that failed
     sm_pc = sm_next_pc;
