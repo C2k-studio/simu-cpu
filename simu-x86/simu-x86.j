@@ -2922,6 +2922,7 @@ bool x86_sse4_38(i64 op3) {
     return true;
 }
 bool x86_sse4_3a(i64 op3) {
+    if op3 >= 0x60 && op3 <= 0x63 { return x86_pcmpstr(op3); }
     bool known = op3 == 0x0f || op3 == 0x0e || op3 == 0x08 || op3 == 0x09 || op3 == 0x14 || op3 == 0x16 || op3 == 0x17 || op3 == 0x20 || op3 == 0x22 || op3 == 0x21;
     if !known { return false; }
     x86_modrm(1);
@@ -3848,4 +3849,69 @@ bool x86_avx_op(i64 oc) {
         return false;
     }
     return false;
+}
+
+// ---------- SSE4.2 string compare: pcmpestrm (3a 60), pcmpestri (61), pcmpistrm (62), pcmpistri (63). A = the xmm register, B = r/m.
+// imm8: bits 1..0 the element (0 u8, 1 u16, 2 s8, 3 s16); bits 3..2 how (0 equal any, 1 ranges, 2 equal each, 3 equal ordered); bits 5..4 the polarity; bit 6 the output (the highest / lowest index, or a byte mask / bit mask).
+bool x86_pcmpstr(i64 op3) {
+    x86_modrm(1);
+    i64 imm = x86_fetch8();
+    i64 b0 = x86_xm_lo(8); i64 b1 = x86_xm_hi();
+    i64 a0 = x86_xl[x86_mdreg]; i64 a1 = x86_xh[x86_mdreg];
+    i64 w = 1; if (imm & 1) == 1 { w = 2; }
+    bool sg = (imm & 2) != 0;
+    i64 n = 16 / w;
+    i64 la = n; i64 lb = n;
+    if op3 == 0x60 || op3 == 0x61 {                                          // explicit lengths: eax and edx (rax, rdx with REX.W), the absolute value, at most n
+        i64 ea = x86_r[0]; i64 ed = x86_r[2];
+        if x86_rexw == 0 { ea = x86_sx(ea & 0xffffffff, 4); ed = x86_sx(ed & 0xffffffff, 4); }
+        if ea < 0 { ea = 0 - ea; } if ed < 0 { ed = 0 - ed; }
+        if ea < n { la = ea; } if ed < n { lb = ed; }
+    } else {                                                                 // implicit: up to the first zero element
+        la = n; lb = n;
+        for k in 0..n { if x86_ln(a0, a1, w, n - 1 - k) == 0 { la = n - 1 - k; } if x86_ln(b0, b1, w, n - 1 - k) == 0 { lb = n - 1 - k; } }
+    }
+    i64 agg = (imm >> 2) & 3;
+    i64 res = 0;
+    for j in 0..n {
+        i64 bj = x86_ln(b0, b1, w, j); if sg { bj = x86_lns(b0, b1, w, j); }
+        bool bv = j < lb; bool r = false;
+        if agg == 0 {
+            if bv { for i in 0..n { if i < la { i64 ai = x86_ln(a0, a1, w, i); if sg { ai = x86_lns(a0, a1, w, i); } if ai == bj { r = true; } } } }
+        } else if agg == 1 {
+            if bv { for i in 0..(n / 2) { if 2 * i + 1 < la {
+                i64 lo = x86_ln(a0, a1, w, 2 * i); i64 hi = x86_ln(a0, a1, w, 2 * i + 1);
+                if sg { lo = x86_lns(a0, a1, w, 2 * i); hi = x86_lns(a0, a1, w, 2 * i + 1); }
+                if bj >= lo && bj <= hi { r = true; } } } }
+        } else if agg == 2 {
+            bool av = j < la;
+            if !av && !bv { r = true; } else if av && bv { i64 ai = x86_ln(a0, a1, w, j); if sg { ai = x86_lns(a0, a1, w, j); } r = ai == bj; }
+        } else {
+            r = true;
+            for i in 0..(n - j) {
+                bool av = i < la; bool bk = (i + j) < lb;
+                if av { if !bk { r = false; } else { i64 ai = x86_ln(a0, a1, w, i); i64 bb = x86_ln(b0, b1, w, i + j); if ai != bb { r = false; } } }
+            }
+        }
+        if r { res = res | (1 << j); }
+    }
+    i64 pol = (imm >> 4) & 3; i64 full = (1 << n) - 1;
+    if pol == 1 { res = (~res) & full; }
+    else if pol == 3 { i64 vm = (1 << lb) - 1; res = res xor vm; }
+    res = res & full;
+    x86_cf = 0; if res != 0 { x86_cf = 1; }
+    x86_zf = 0; if lb < n { x86_zf = 1; }
+    x86_sf = 0; if la < n { x86_sf = 1; }
+    x86_of = res & 1; x86_af = 0; x86_pf = 0;
+    if op3 == 0x61 || op3 == 0x63 {
+        i64 idx = n;
+        if res != 0 { if (imm & 0x40) != 0 { for k in 0..n { if ((res >> k) & 1) == 1 { idx = k; } } } else { for k in 0..n { if ((res >> (n - 1 - k)) & 1) == 1 { idx = n - 1 - k; } } } }
+        x86_setr(1, 4, idx, 0);
+        return true;
+    }
+    i64 m0 = 0; i64 m1 = 0;
+    if (imm & 0x40) != 0 { i64 mm[2]; mm[0] = 0; mm[1] = 0; for k in 0..n { if ((res >> k) & 1) == 1 { x86_lnput(@mm[0], w, k, (1 << (w * 8)) - 1); } } m0 = mm[0]; m1 = mm[1]; }
+    else { m0 = res; }
+    x86_xl[0] = m0; x86_xh[0] = m1;
+    return true;
 }
