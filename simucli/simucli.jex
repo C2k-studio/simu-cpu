@@ -1219,6 +1219,24 @@ void show_ext() {
 
 // ---------------------------------------------------------------- distro: Linux folders kept by name (simucli distro ..., simucli login NAME)
 String distro_dir(String name) { return cfg_dir() + "/distros/" + name; }
+// the distro that was logged in last is remembered (a file "last-distro" in the folder of simucli): "simucli login" with no name goes there again
+String distro_last() {
+    Result<String, Error> r = Fs::read_text(cfg_dir() + "/last-distro");
+    if !r.is_ok() { return ""; }
+    String n = r.unwrap().trim() + "";
+    if n.len == 0 { return ""; }
+    String dd = distro_dir(n + "");
+    if !Dir::exists(dd) { return ""; }
+    return n;
+}
+void distro_remember(String name) { Fs::write_text(cfg_dir() + "/last-distro", name + "\n"); }
+// the names of the distros that are here
+String[] distro_names() {
+    String[] out = arr(8);
+    Result<String[], Error> r = Dir::list(cfg_dir() + "/distros");
+    if r.is_ok() { for d in r.unwrap() { out.push(d + ""); } }
+    return out;
+}
 
 bool distro_name_ok(String n) {
     if n.len == 0 || n.len > 40 || n[0] == '.' || n[0] == '-' { return false; }
@@ -1410,10 +1428,10 @@ i64 cli_help(String topic) {
         jout << "Open the shell of a Linux folder.\n";
         jout << "\n";
         jout << "USAGE\n";
-        jout << "  simucli login NAME|DIR\n";
+        jout << "  simucli login [NAME|DIR]\n";
         jout << "\n";
         jout << "ARGUMENTS\n";
-        jout << "  NAME   a distro (distro list)\n";
+        jout << "  NAME   a distro (distro list); with no name: the last one that was used (or the only one)\n";
         jout << "  DIR    a folder with bin/sh\n";
         jout << "\n";
         jout << "NOTES\n";
@@ -1513,7 +1531,8 @@ i64 distro_cli(String[] a) {                                      // a[2] is the
     if sub == "list" {
         i64 n = 0;
         Result<String[], Error> r = Dir::list(cfg_dir() + "/distros");
-        if r.is_ok() { for d in r.unwrap() { jout << d << "\n"; n += 1; } }
+        String lastd = distro_last();
+        if r.is_ok() { for d in r.unwrap() { if d == lastd { jout << d << "   (the last one: simucli login)\n"; } else { jout << d << "\n"; } n += 1; } }
         if n == 0 { jerr << "no distro yet (simucli distro add NAME FROM)\n"; }
         show_saved_names();
         return 0;
@@ -1906,7 +1925,7 @@ i64 wipe_tree(String dir, String root) {
 }
 
 bool known_entry(String nm) {
-    return nm == "config" || nm == "history" || nm == "distros" || nm == "log" || nm == ".simucli-root";
+    return nm == "config" || nm == "history" || nm == "distros" || nm == "last-distro" || nm == "log" || nm == ".simucli-root";
 }
 
 i64 do_uninstall(bool yes) {
@@ -2108,11 +2127,22 @@ i64 main() {
         } else { return distro_cli(a); }
     }
     if c == "login" {                                              // login FOLDER: the shell of a Linux folder (busybox and the like)
-        if a.len < 3 { jerr << "simucli: login needs a folder that has /bin/sh (simucli help)\n"; return 2; }
+        if a.len < 3 {                                              // no name: the distro of the last login, or the only one
+            String again = distro_last();
+            if again.len == 0 {
+                String[] have = distro_names();
+                if have.len == 1 { again = have[0] + ""; }
+            }
+            if again.len == 0 { jerr << "simucli: login needs a distro or a folder that has /bin/sh (simucli distro list, simucli help login)\n"; return 2; }
+            jerr << "simucli: login " << again << " (the last one)\n";
+            String[] l3 = arr(8);
+            l3.push(a[0] + ""); l3.push("login"); l3.push(again + "");
+            a = l3;
+        }
         String folder = "";
         bool named = false;
         if distro_name_ok(a[2] + "") { named = Dir::exists(distro_dir(a[2] + "")); }
-        if named { folder = distro_dir(a[2] + ""); }
+        if named { folder = distro_dir(a[2] + ""); distro_remember(a[2] + ""); }
         else { folder = real_path(a[2] + ""); }
         if !Fs::exists(folder + "/bin/sh") { jerr << "simucli: " << folder << "/bin/sh is not there (a folder with a static x86-64 busybox as bin/sh)\n"; return 1; }
         String[] l = arr(8);

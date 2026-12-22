@@ -628,7 +628,11 @@ void win_call() {
     else if win_same(fn, "CreateThread") { ret = wt_create(a3, a4, win_rd(sp + 48, 8)); }
     else if win_same(fn, "WaitForSingleObject") {
         i64 th = a1 - 0x300;
+        i64 pk = a1 - 0x500;
         if th >= 0 && th < wt_n && wt_state[th] != 2 { wt_block(); return; }
+        if pk >= 0 && pk < wproc_n && wproc_done[pk] == 0 {                 // a process that this program made: wait for it (the other threads run meanwhile)
+            if wproc_poll(pk, wt_n < 2) == 0 { Time::sleep_ms(1); wt_idle = 0; wt_yield(); return; }
+        }
         ret = 0;
     }
     else if win_same(fn, "Sleep") && wt_n > 1 && gp_on == 0 {                                                                 // another thread may run: the thread waits for its own time and the others go on
@@ -648,7 +652,17 @@ void win_call() {
     }
     else if win_same(fn, "Sleep") && wt_n > 1 { ret = 0; if gp_on == 1 { Time::sleep_ms(a1 & 0xffff); } }
     else if win_same(fn, "SetHandleInformation") { ret = 1; }
-    else if win_same(fn, "GetExitCodeProcess") { ret = 0; }
+    else if win_same(fn, "CreateProcessW") { ret = wproc_create(a1, a2, win_rd(sp + 72, 8), win_rd(sp + 80, 8)); }
+    else if win_same(fn, "GetExitCodeProcess") {
+        i64 k = a1 - 0x500;
+        ret = 0;
+        if k >= 0 && k < wproc_n {
+            i64 e = 259;                                              // STILL_ACTIVE
+            if wproc_poll(k, false) == 1 { e = wproc_code[k]; }
+            if a2 > 0 && a2 + 4 <= wsize { win_wr(a2, 4, e); }
+            ret = 1;
+        }
+    }
     else if win_one(fn) { ret = 1; }                              // the start of a program of jexcmp: nothing to set up here
     else if win_zero(fn) { ret = 0; }
     else if win_same(fn, "GetEnvironmentStringsW") {                // no variables: two zeros

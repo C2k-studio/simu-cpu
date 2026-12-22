@@ -454,6 +454,7 @@ windows t230_using_enum_data
 windows t231_panic_trace
 windows t232_num_parse
 windows t233_utf8
+windows t234_proc
 windows t235_sha256
 windows t236_vector_matrix
 windows t237_operator
@@ -576,6 +577,7 @@ windows t435_names_layers
 windows t438_warn_slash_n
 windows t439_nl
 windows t440_fs_module
+windows t441_modules_misc
 windows t442_big_doubles
 windows t443_modules_rest
 windows t446_ast_str
@@ -610,7 +612,9 @@ windows t490_prefetch_spec
 windows t491_crc32
 windows t494_arm32_dreg_throw
 windows t495_try_double_regs
+windows t497_stdout_buffer
 windows t498_stdout_thread
+windows t499_thread_after_proc
 windows t500_unwrap_moves
 windows t501_escapes
 windows t503_return_element

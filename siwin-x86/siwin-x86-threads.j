@@ -98,13 +98,16 @@ i64 wt_create(i64 start, i64 param, i64 idp) {
 char^ wp_buf;                  // 8 pipes of 64 KB
 i64 wp_rdn[8];
 i64 wp_wrn[8];
+i64 wp_hfd[8];                  // the read end of a host pipe when a program of the host (CreateProcessW) writes to this pipe, else 0 (a descriptor is never 0 here: 0 is the input)
+// the processes that this program made (CreateProcessW): the handle 0x500 + k is the process, 0x600 + k its first thread
+i64 wproc_pid[16]; i64 wproc_done[16]; i64 wproc_code[16]; i64 wproc_n;
 bool wp_is(i64 h) { return h >= 0x1000 && h < 0x1000 + 2 * wp_n; }
 i64 wp_make(i64 hr_at, i64 hw_at) {
     if wp_n >= 8 { win_lasterr = 8; return 0; }
     if wp_buf == null { wp_buf = (char^)Mem::alloc(8 * 65536); }
     i64 p = wp_n;
     wp_n += 1;
-    wp_rdn[p] = 0; wp_wrn[p] = 0;
+    wp_rdn[p] = 0; wp_wrn[p] = 0; wp_hfd[p] = 0;
     win_wr(hr_at, 8, 0x1000 + 2 * p);
     win_wr(hw_at, 8, 0x1001 + 2 * p);
     return 1;
@@ -123,6 +126,12 @@ i64 wp_io(bool write, i64 h, i64 buf, i64 n, i64 donep) {
         for i = 0 < got; i++ { wp_buf[p * 65536 + ((wp_wrn[p] + i) & 65535)] = wmem[buf + i]; }
         wp_wrn[p] += got;
     } else {
+        if wp_hfd[p] != 0 && n > 0 {                                 // a program of the host writes here: read the host pipe (the end of its output is the end of the file)
+            i64 r = Sys::read(wp_hfd[p], (void^)(wmem + buf), n);
+            if r <= 0 { win_lasterr = 109; return 0; }               // ERROR_BROKEN_PIPE
+            if donep != 0 { win_wr(donep, 4, r); }
+            return 1;
+        }
         if have == 0 && n > 0 { return 2; }
         got = n; if got > have { got = have; }
         for i = 0 < got; i++ { wmem[buf + i] = wp_buf[p * 65536 + ((wp_rdn[p] + i) & 65535)]; }
@@ -343,4 +352,125 @@ bool win_gui(String fn, i64 a1, i64 a2, i64 a3, i64 a4, i64 sp) {
     String quiet = " TranslateMessage DispatchMessageW ReleaseDC SetTextColor SetBkColor SelectObject SetWindowTextW GetStockObject CreateFontW SendMessageW ShowWindow ";
     if quiet.contains(" " + fn + " ") { return true; }
     return false;
+}
+
+// ---------------------------------------------------------------- CreateProcessW: another program, started on the host (a child of simucli)
+// the text of a UTF-16 string of the guest (no change of the slashes)
+String win_wtext(i64 a) {
+    String s = "";
+    i64 n = 0;
+    while n < 4096 && a >= 0 && a + 2 * n + 4 < wsize {
+        i64 c = win_rd(a + 2 * n, 2);
+        if c == 0 { break; }
+        n += 1;
+        if c >= 0xd800 && c < 0xdc00 { c = 0x10000 + ((c - 0xd800) << 10) + (win_rd(a + 2 * n, 2) - 0xdc00); n += 1; }
+        char b = 0;
+        if c < 128 { b = c; s.push(b); }
+        else if c < 0x800 { b = 0xc0 | (c >> 6); s.push(b); b = 0x80 | (c & 63); s.push(b); }
+        else if c < 0x10000 { b = 0xe0 | (c >> 12); s.push(b); b = 0x80 | ((c >> 6) & 63); s.push(b); b = 0x80 | (c & 63); s.push(b); }
+        else { b = 0xf0 | (c >> 18); s.push(b); b = 0x80 | ((c >> 12) & 63); s.push(b); b = 0x80 | ((c >> 6) & 63); s.push(b); b = 0x80 | (c & 63); s.push(b); }
+    }
+    return s;
+}
+// a command line cut into words by the rules of Windows (CommandLineToArgvW): spaces split, "..." groups, 2n backslashes before a quote are n, 2n+1 are n and a quote
+String[] win_split_line(String line) {
+    String[] out = arr(8);
+    String cur = "";
+    bool inq = false;
+    bool have = false;
+    i64 i = 0;
+    while i < line.len {
+        char c = line[i];
+        if c == '\\' {
+            i64 nb = 0;
+            while i < line.len && line[i] == '\\' { nb += 1; i += 1; }
+            if i < line.len && line[i] == '"' {
+                for k in 0..nb / 2 { cur.push('\\'); }
+                if nb % 2 == 1 { cur.push('"'); i += 1; }
+            } else { for k in 0..nb { cur.push('\\'); } }
+            have = true;
+            continue;
+        }
+        if c == '"' { inq = !inq; have = true; i += 1; continue; }
+        if (c == ' ' || c == '\t') && !inq { if have { out.push(cur + ""); cur = ""; have = false; } i += 1; continue; }
+        cur.push(c); have = true; i += 1;
+    }
+    if have { out.push(cur + ""); }
+    return out;
+}
+// the path of a program as the host sees it: "C:\\x\\a.exe" is "/x/a.exe" inside the folder of the program (the same cut as the files)
+bool win_is_file(String path) { return Fs::exists(path); }
+// CreateProcessW(application, command line, security 1, security 2, inherit, flags, environment, folder, startup info, process information): 1, or 0 and the error
+i64 wproc_create(i64 app, i64 cmd, i64 sinfo, i64 pinfo) {
+    if wproc_n >= 16 { win_lasterr = 8; return 0; }
+    String line = win_wtext(cmd);
+    String[] words = win_split_line(line);
+    String name = "";
+    if app != 0 { name = win_wtext(app); } else if words.len > 0 { name = words[0] + ""; }
+    if name.len == 0 { win_lasterr = 87; return 0; }
+    String[] rest = arr(8);
+    for i in 1..words.len { rest.push(words[i] + ""); }
+    // where does its output go: a pipe of the guest that a program of the host writes to (a host pipe), or where ours goes
+    i64 wfd = 0 - 1;
+    i64 rfd = 0;
+    if sinfo > 0 && (win_rd(sinfo + 60, 4) & 0x100) != 0 {
+        i64 ho = win_rd(sinfo + 88, 8);
+        if wp_is(ho) && ((ho - 0x1000) & 1) == 1 {
+            i32 hp[2];
+            if Sys::pipe(@hp) == 0 { rfd = hp[0]; wfd = hp[1]; }
+        }
+    }
+    // a program of the guest (a PE file that is there) is run by simucli itself; any other name is a program of the host (looked for in PATH)
+    String path = name.replace("\\", "/");
+    if path.len > 2 && path[1] == ':' { path = path.slice(2, path.len) + ""; }
+    String file = "";
+    if win_is_file(path) { file = path + ""; } else if win_is_file(path + ".exe") { file = path + ".exe"; }
+    __flush();
+    i64 pid = 0 - 1;
+    if file.len > 0 {
+        Result<String, Error> rr = Fs::read_bytes(file);
+        if rr.is_ok() {
+            String head = rr.unwrap();
+            if head.len > 2 && head[0] == 'M' && head[1] == 'Z' {
+                String[] a2 = arr(8);
+                a2.push("run"); a2.push(file + "");
+                for i in 0..rest.len { a2.push(rest[i] + ""); }
+                pid = Proc::launch("/proc/self/exe", a2, wfd);
+            }
+        }
+    }
+    if pid < 0 {
+        String host = path + "";
+        if host.len > 4 {
+            String tail = host.slice(host.len - 4, host.len) + "";
+            if tail == ".exe" { host = host.slice(0, host.len - 4) + ""; }
+        }
+        pid = Proc::launch(host, rest, wfd);
+    }
+    if wfd >= 0 { Sys::close(wfd); }
+    if pid < 0 { if rfd != 0 { Sys::close(rfd); } win_lasterr = 2; return 0; }
+    if rfd != 0 { i64 ho = win_rd(sinfo + 88, 8); wp_hfd[(ho - 0x1000) / 2] = rfd; }
+    i64 k = wproc_n;
+    wproc_n += 1;
+    wproc_pid[k] = pid; wproc_done[k] = 0; wproc_code[k] = 0;
+    if pinfo > 0 {
+        win_wr(pinfo, 8, 0x500 + k);
+        win_wr(pinfo + 8, 8, 0x600 + k);
+        win_wr(pinfo + 16, 4, pid);
+        win_wr(pinfo + 20, 4, pid);
+    }
+    return 1;
+}
+// has the process ended? wait: wait for it (only when no other thread must run). 1 ended (the code is kept), 0 still running
+i64 wproc_poll(i64 k, bool wait) {
+    if wproc_done[k] == 1 { return 1; }
+    i64 st = 0;
+    i64 r = Sys::try_wait(wproc_pid[k], @st);
+    if r == 0 && wait { r = Sys::wait(wproc_pid[k], @st); }
+    if r <= 0 { return 0; }
+    i64 sig = st & 127;
+    wproc_code[k] = (st >> 8) & 255;
+    if sig != 0 { wproc_code[k] = 128 + sig; }
+    wproc_done[k] = 1;
+    return 1;
 }
