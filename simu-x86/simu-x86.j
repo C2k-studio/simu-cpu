@@ -1423,6 +1423,21 @@ bool x86_sse_op(i64 op2) {
         else { x86_xl[x86_mdreg] = dl xor slo; x86_xh[x86_mdreg] = dh xor shi; }
         return true;
     }
+    if (op2 == 0x12 || op2 == 0x16) && x86_pfxf3 == 1 {                   // movsldup, movshdup: the even / odd dwords doubled
+        x86_modrm(0);
+        i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi(); i64 o = 0; if op2 == 0x16 { o = 1; }
+        i64 q0 = 0; i64 q1 = 0;
+        i64 d0 = x86_ln(s0, s1, 4, o); i64 d1 = x86_ln(s0, s1, 4, 2 + o);
+        q0 = d0 | (d0 << 32); q1 = d1 | (d1 << 32);
+        x86_xl[x86_mdreg] = q0; x86_xh[x86_mdreg] = q1;
+        return true;
+    }
+    if op2 == 0x12 && x86_pfxf2 == 1 {                                     // movddup: the low qword doubled
+        x86_modrm(0);
+        i64 q = x86_xm_lo(8);
+        x86_xl[x86_mdreg] = q; x86_xh[x86_mdreg] = q;
+        return true;
+    }
     if op2 == 0x12 || op2 == 0x13 || op2 == 0x16 || op2 == 0x17 {     // movlps/movlpd movhps/movhpd, and movhlps movlhps
         x86_modrm(0);
         if op2 == 0x12 { if x86_ismem == 1 { x86_xl[x86_mdreg] = x86_rd(x86_ea, 8); } else { x86_xl[x86_mdreg] = x86_xh[x86_mdrm]; } }
@@ -2584,8 +2599,8 @@ i64 x86_syscall_traced() {
 
 // ---------- instructions that were missing (SIM-CPU, group 1 without VEX): called only from the "unknown" paths of x86_step, so the usual path has no cost.
 // What CPUID says: only what is there (a flag is added with its instructions)
-i64 x86_cpuid_ecx1() { return (1 << 1) | (1 << 13) | (1 << 22) | (1 << 23) | (1 << 25) | (1 << 30); }       // PCLMULQDQ, CX16 (cmpxchg16b), MOVBE, POPCNT, AES, RDRAND
-i64 x86_cpuid_ebx7() { return (1 << 3) | (1 << 8) | (1 << 18) | (1 << 19) | (1 << 29); }      // BMI1, BMI2, RDSEED, ADX, SHA
+i64 x86_cpuid_ecx1() { return 1 | (1 << 9) | (1 << 12) | (1 << 19) | (1 << 20) | (1 << 27) | (1 << 28) | (1 << 29) | (1 << 1) | (1 << 13) | (1 << 22) | (1 << 23) | (1 << 25) | (1 << 30); }       // SSE3, SSSE3, FMA, SSE4.1, SSE4.2, OSXSAVE, AVX, F16C, PCLMULQDQ, CX16 (cmpxchg16b), MOVBE, POPCNT, AES, RDRAND (no XSAVE bit: xsave / xrstor are not done)
+i64 x86_cpuid_ebx7() { return (1 << 5) | (1 << 3) | (1 << 8) | (1 << 18) | (1 << 19) | (1 << 29); }      // AVX2, BMI1, BMI2, RDSEED, ADX, SHA
 i64 x86_rnd_state;
 i64 x86_rnd_next() {                                                                  // a fixed series (the same in every run: a test can rely on it); xorshift64*
     if x86_rnd_state == 0 { x86_rnd_state = 0x2545F4914F6CDD1D; }
@@ -2617,6 +2632,12 @@ bool x86_extra_op(i64 op, i64 op2, i64 sz) {
         if op == 0xd7 { i64 b = x86_rd8(x86_r[3] + (x86_r[0] & 255)); x86_r[0] = (x86_r[0] & ~255) | b; return true; }                                                              // xlat
         return false;
     }
+    if op2 == 0x01 {                                                       // xgetbv (0F 01 D0): XCR0 = x87 + SSE + AVX state, for ecx = 0
+        i64 at = x86_pc; i64 m = x86_fetch8();
+        if m == 0xd0 && (x86_r[1] & 0xffffffff) == 0 { x86_r[0] = 7; x86_r[2] = 0; return true; }
+        x86_pc = at;
+    }
+    if op2 == 0x7c || op2 == 0x7d || op2 == 0xd0 || op2 == 0xf0 || op2 == 0x52 || op2 == 0x53 || op2 == 0xf7 { return x86_sse3_misc(op2); }
     if op2 == 0xc3 && x86_pfx66 == 0 && x86_pfxf2 == 0 && x86_pfxf3 == 0 {                // movnti [m], r
         x86_modrm(0);
         if x86_ismem == 0 { return false; }
@@ -2841,6 +2862,7 @@ void x86_lnput(i64^ r, i64 w, i64 k, i64 v) {
     if w < 8 { i64 mk = ((1 << (w * 8)) - 1) << sh; r[idx] = (r[idx] & ~mk) | ((v << sh) & mk); } else { r[idx] = v; }
 }
 bool x86_sse4_38(i64 op3) {
+    if op3 == 0x41 { return x86_phminpos(); }
     if op3 == 0x17 {                                                     // ptest
         x86_modrm(0);
         i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi(); i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
@@ -2923,6 +2945,7 @@ bool x86_sse4_38(i64 op3) {
 }
 bool x86_sse4_3a(i64 op3) {
     if op3 >= 0x60 && op3 <= 0x63 { return x86_pcmpstr(op3); }
+    if op3 == 0x40 || op3 == 0x41 || op3 == 0x42 { return x86_dp_mpsad(op3); }
     bool known = op3 == 0x0f || op3 == 0x0e || op3 == 0x08 || op3 == 0x09 || op3 == 0x14 || op3 == 0x16 || op3 == 0x17 || op3 == 0x20 || op3 == 0x22 || op3 == 0x21;
     if !known { return false; }
     x86_modrm(1);
@@ -3913,5 +3936,85 @@ bool x86_pcmpstr(i64 op3) {
     if (imm & 0x40) != 0 { i64 mm[2]; mm[0] = 0; mm[1] = 0; for k in 0..n { if ((res >> k) & 1) == 1 { x86_lnput(@mm[0], w, k, (1 << (w * 8)) - 1); } } m0 = mm[0]; m1 = mm[1]; }
     else { m0 = res; }
     x86_xl[0] = m0; x86_xh[0] = m1;
+    return true;
+}
+
+// ---------- the rest of SSE3 / SSE4.1 (group 4): haddps/pd, hsubps/pd, addsubps/pd, lddqu, rcpps/ss, rsqrtps/ss, maskmovdqu, phminposuw, dpps, dppd, mpsadbw
+// (rcp and rsqrt give the correctly rounded 1/x and 1/sqrt(x): the real chips give an approximation of 12 bits, so a program must not depend on its last bits)
+bool x86_sse3_misc(i64 op2) {
+    if op2 == 0xf0 && x86_pfxf2 == 0 { return false; }
+    if (op2 == 0x7c || op2 == 0x7d || op2 == 0xd0) && x86_pfx66 == 0 && x86_pfxf2 == 0 { return false; }
+    if (op2 == 0x52 || op2 == 0x53) && (x86_pfx66 == 1 || x86_pfxf2 == 1) { return false; }
+    if op2 == 0xf7 && x86_pfx66 == 0 { return false; }
+    x86_modrm(0);
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    if op2 == 0xf7 {                                                         // maskmovdqu: the bytes of xmm (reg) whose mask byte (r/m, a register) has the top bit are stored at [rdi]
+        i64 m0 = x86_xl[x86_mdrm]; i64 m1 = x86_xh[x86_mdrm];
+        for k in 0..16 { if x86_ln(m0, m1, 1, k) >= 128 { x86_wr(x86_r[7] + k, 1, x86_ln(x86_xl[x86_mdreg], x86_xh[x86_mdreg], 1, k)); } }
+        return true;
+    }
+    if op2 == 0xf0 { x86_xl[x86_mdreg] = s0; x86_xh[x86_mdreg] = s1; return true; }
+    i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+    i64 r[2]; r[0] = d0; r[1] = d1;
+    if op2 == 0x52 || op2 == 0x53 {
+        i64 cnt = 4; if x86_pfxf3 == 1 { cnt = 1; }
+        for k in 0..cnt {
+            double x = (double)x86_f32_of(x86_ln(s0, s1, 4, k));
+            double y = 1.0 / x; if op2 == 0x52 { y = 1.0 / Math::sqrt(x); }
+            i64 bits = x86_bits_of_f32((float)y);
+            if op2 == 0x52 && x < 0.0 { bits = 0xffc00000; }                         // the "indefinite" NaN of an invalid operation
+            x86_lnput(@r[0], 4, k, bits);
+        }
+    } else if x86_pfx66 == 1 {                                               // the pd forms
+        double a0 = x86_f64_of(d0); double a1 = x86_f64_of(d1); double b0 = x86_f64_of(s0); double b1 = x86_f64_of(s1);
+        if op2 == 0x7c { r[0] = x86_bits_of_f64(a0 + a1); r[1] = x86_bits_of_f64(b0 + b1); }
+        else if op2 == 0x7d { r[0] = x86_bits_of_f64(a0 - a1); r[1] = x86_bits_of_f64(b0 - b1); }
+        else { r[0] = x86_bits_of_f64(a0 - b0); r[1] = x86_bits_of_f64(a1 + b1); }
+    } else {                                                                 // the ps forms (F2)
+        double a[4]; double b[4];
+        for k in 0..4 { a[k] = (double)x86_f32_of(x86_ln(d0, d1, 4, k)); b[k] = (double)x86_f32_of(x86_ln(s0, s1, 4, k)); }
+        double o[4];
+        if op2 == 0x7c { o[0] = a[0] + a[1]; o[1] = a[2] + a[3]; o[2] = b[0] + b[1]; o[3] = b[2] + b[3]; }
+        else if op2 == 0x7d { o[0] = a[0] - a[1]; o[1] = a[2] - a[3]; o[2] = b[0] - b[1]; o[3] = b[2] - b[3]; }
+        else { o[0] = a[0] - b[0]; o[1] = a[1] + b[1]; o[2] = a[2] - b[2]; o[3] = a[3] + b[3]; }
+        for k in 0..4 { x86_lnput(@r[0], 4, k, x86_bits_of_f32((float)o[k])); }
+    }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
+    return true;
+}
+bool x86_phminpos() {
+    x86_modrm(0);
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    i64 best = x86_ln(s0, s1, 2, 0); i64 bi = 0;
+    for k in 1..8 { i64 v = x86_ln(s0, s1, 2, k); if v < best { best = v; bi = k; } }
+    x86_xl[x86_mdreg] = best | (bi << 16); x86_xh[x86_mdreg] = 0;
+    return true;
+}
+bool x86_dp_mpsad(i64 op3) {
+    x86_modrm(1);
+    i64 imm = x86_fetch8();
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+    i64 r[2]; r[0] = 0; r[1] = 0;
+    if op3 == 0x42 {                                                         // mpsadbw: 8 sums of 4 absolute differences
+        i64 o1 = ((imm >> 2) & 1) * 4; i64 o2 = (imm & 3) * 4;
+        for k in 0..8 {
+            i64 sm = 0;
+            for i in 0..4 { i64 x = x86_ln(d0, d1, 1, k + o1 + i); i64 y = x86_ln(s0, s1, 1, o2 + i); if x > y { sm = sm + x - y; } else { sm = sm + y - x; } }
+            x86_lnput(@r[0], 2, k, sm);
+        }
+    } else if op3 == 0x40 {                                                  // dpps
+        double ps[4];
+        for k in 0..4 { ps[k] = 0.0; if ((imm >> (4 + k)) & 1) != 0 { ps[k] = (double)((float)((double)x86_f32_of(x86_ln(d0, d1, 4, k)) * (double)x86_f32_of(x86_ln(s0, s1, 4, k)))); } }
+        float t01 = (float)(ps[0] + ps[1]); float t23 = (float)(ps[2] + ps[3]);
+        float sm = (float)((double)t01 + (double)t23);
+        for k in 0..4 { if ((imm >> k) & 1) != 0 { x86_lnput(@r[0], 4, k, x86_bits_of_f32(sm)); } }
+    } else {                                                                 // dppd
+        double p0 = 0.0; double p1 = 0.0;
+        if ((imm >> 4) & 1) != 0 { p0 = x86_f64_of(d0) * x86_f64_of(s0); } if ((imm >> 5) & 1) != 0 { p1 = x86_f64_of(d1) * x86_f64_of(s1); }
+        i64 v = x86_bits_of_f64(p0 + p1);
+        if (imm & 1) != 0 { r[0] = v; } if (imm & 2) != 0 { r[1] = v; }
+    }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
     return true;
 }
