@@ -21,6 +21,7 @@ linux t181_generic
 linux t182_generic_nested
 linux t184_generic_stack
 linux t186_div_zero
+linux t187_null_segv
 linux t190_string
 linux t191_string_loop
 linux t196_string_array
@@ -185,6 +186,7 @@ linux t450_ast_boolarr
 linux t451_ast_tables
 linux t452_ast_split
 linux t453_net_objects
+linux t454_http
 linux t455_http_download
 linux t456_crypto
 linux t457_crypto2
@@ -340,6 +342,7 @@ linux t693_far_fields
 linux t694_local_names
 linux t696_interp_end
 linux t697_return_list
+linux t701_signal
 linux t703_split_into_place
 linux t704_nostd_core
 linux t711_utf8_helpers

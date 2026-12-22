@@ -12,6 +12,10 @@ char^ x86_gm;                       // the guest memory: guest address a is gm[a
 i64 x86_gsize;                      // its size in bytes
 i64 x86_r[16];                      // rax rcx rdx rbx rsp rbp rsi rdi r8 .. r15
 i64 x86_rip;
+i64 x86_sa_h[65]; i64 x86_sa_f[65]; i64 x86_sa_r[65]; i64 x86_sa_m[65];     // sigaction of each signal: handler (0 default, 1 ignore), flags, restorer, mask
+i64 x86_sig_blocked; i64 x86_sig_pending;                                  // bit n - 1 is signal n
+i64 x86_sig_watch;                                                         // the signals that the program handles: simucli watches them (a `kill` from another process)
+i64 x86_fault_sig; i64 x86_fault_addr;                                     // a fault that the program may handle: the signal, the address
 i64 x86_nullpage;                    // 1 for a user program (Linux, Windows): the first page is never there, a pointer that is null is a fault (SIGSEGV on a real machine); 0 for a PC, where address 0 is the table of the vectors
 i64 x86_cf; i64 x86_zf; i64 x86_sf; i64 x86_of; i64 x86_pf; i64 x86_af; i64 x86_df;
 i64 x86_fsbase; i64 x86_gsbase;
@@ -60,6 +64,11 @@ void x86_guest_fill() {
 bool x86_os_knows(String data) { return x86_os != null && x86_os^.recognises(data); }
 
 void x86_fault(String msg) {
+    if x86_nullpage == 1 && x86_sa_h[11] > 1 && x86_fault_sig == 0 && ((x86_sig_blocked >> 10) & 1) == 0 {      // the program has a SIGSEGV handler: the fault is a signal
+        x86_fault_sig = 11;
+        x86_running = 0;
+        return;
+    }
     jerr << host_prefix() << msg << " at rip=0x" << tohex(x86_rip) << "\n";
     x86_running = 0;
     x86_exit_code = 139;
@@ -157,13 +166,13 @@ i64 x86_xlate(i64 a, i64 kind) {
 // ---------- memory
 i64 x86_rd8(i64 a) {
     if x86_pg != 0 { a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; } }
-    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     return x86_gm[a] & 255;
 }
 
 void x86_wr8(i64 a, i64 v) {
     if x86_pg != 0 { a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; } }
-    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
     x86_gm[a] = (char)(v & 255);
 }
 
@@ -172,7 +181,7 @@ i64 x86_rd(i64 a, i64 sz) {
         if (a & 4095) + sz > 4096 { i64 v = 0; i64 i = sz - 1; while i >= 0 { v = (v << 8) | x86_rd8(a + i); i -= 1; } return v; }
         a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; }
     }
-    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; return p[0]; }                          // the host is little endian like x86: one load (speed 2026-12-20)
     if sz == 4 { int^ q = (int^)@x86_gm[a]; return q[0] & 4294967295; }
     i64 v = 0;
@@ -186,7 +195,7 @@ void x86_wr(i64 a, i64 sz, i64 v) {
         if (a & 4095) + sz > 4096 { for i in 0..sz { x86_wr8(a + i, v & 255); v = v >> 8; } return; }
         a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; }
     }
-    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; p[0] = v; return; }
     if sz == 4 { int^ q = (int^)@x86_gm[a]; q[0] = (int)(v & 4294967295); return; }
     for i in 0..sz { x86_gm[a + i] = (char)(v & 255); v = v >> 8; }
@@ -300,7 +309,7 @@ i64 x86_fetch8() {
         if pa < 0 || pa >= x86_gsize { x86_fault("read outside the memory (" + tohex(pa) + ")"); return 0; }
         return x86_gm[pa] & 255;
     }
-    if a < 0 || a >= x86_gsize { x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 0 || a >= x86_gsize { x86_fault_addr = a; x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
     x86_pc = a + 1;
     return x86_gm[a] & 255;
 }
@@ -617,6 +626,130 @@ i64 x86_thr_futex(i64 addr, i64 op, i64 val, i64 timeout) {
     return 0;
 }
 
+// ---- signals of a Linux program (the layout of the x86-64 kernel: struct rt_sigframe = return address, ucontext (304 bytes), siginfo (128 bytes))
+// the registers in the order of struct sigcontext: r8 .. r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, eflags (index in x86_r[]: 8..15, 7, 6, 5, 3, 2, 0, 1, 4)
+i64 x86_sigreg(i64 k) {
+    if k < 8 { return 8 + k; }
+    if k == 8 { return 7; } if k == 9 { return 6; } if k == 10 { return 5; } if k == 11 { return 3; }
+    if k == 12 { return 2; } if k == 13 { return 0; } if k == 14 { return 1; }
+    return 4;
+}
+i64 x86_flags_word() { return (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | (x86_df << 10) | (x86_of << 11) | 0x202; }
+void x86_flags_set(i64 f) { x86_cf = f & 1; x86_pf = (f >> 2) & 1; x86_af = (f >> 4) & 1; x86_zf = (f >> 6) & 1; x86_sf = (f >> 7) & 1; x86_df = (f >> 10) & 1; x86_of = (f >> 11) & 1; }
+
+// the program is told about a signal now (x86_rip is where it goes on after the handler). A signal with no handler: ignored or the end of the program
+void x86_deliver(i64 sig, i64 code, i64 addr) {
+    i64 h = x86_sa_h[sig];
+    if h == 1 { return; }
+    if h == 0 {
+        if sig == 17 || sig == 18 || sig == 23 || sig == 28 || sig == 19 || sig == 20 || sig == 21 || sig == 22 { return; }     // CHLD CONT URG WINCH and the stops: nothing happens
+        if sig == 11 { x86_fault_addr = addr; jerr << host_prefix() << "read outside the memory (" << tohex(addr) << ") at rip=0x" << tohex(x86_rip) << "\n"; }
+        x86_running = 0;
+        x86_exit_code = 128 + sig;
+        return;
+    }
+    i64 fl = x86_sa_f[sig];
+    i64 f = (((x86_r[4] - 128 - 448) >> 4) << 4) - 8;                 // the frame: its address + 8 is a multiple of 16 when the handler starts, as the ABI wants
+    i64 uc = f + 8;
+    i64 si = uc + 304;
+    for k in 0..56 { x86_wr(f + k * 8, 8, 0); }                       // 448 bytes
+    for k in 0..16 { x86_wr(uc + 40 + k * 8, 8, x86_r[x86_sigreg(k)]); }
+    x86_wr(uc + 40 + 16 * 8, 8, x86_rip);
+    x86_wr(uc + 40 + 17 * 8, 8, x86_flags_word());
+    x86_wr(uc + 40 + 22 * 8, 8, addr);                                // cr2: the address of the fault
+    x86_wr(uc + 296, 8, x86_sig_blocked);                             // uc_sigmask
+    if (fl & 4) != 0 { x86_wr(si, 4, sig); x86_wr(si + 8, 4, code); x86_wr(si + 16, 8, addr); }      // siginfo only for SA_SIGINFO, as the kernel does
+    i64 tramp = f + 440;                                              // mov eax, 15 ; syscall : the return of a handler that has no SA_RESTORER
+    x86_wr(tramp, 4, 0x0f); x86_wr(tramp + 3, 1, 0); x86_wr(tramp, 1, 0xb8); x86_wr(tramp + 1, 4, 15); x86_wr(tramp + 5, 1, 0x0f); x86_wr(tramp + 6, 1, 0x05);
+    i64 ret = tramp;
+    if (fl & 0x04000000) != 0 { ret = x86_sa_r[sig]; }
+    x86_wr(f, 8, ret);
+    x86_sig_blocked = x86_sig_blocked | x86_sa_m[sig];
+    if (fl & 0x40000000) == 0 { x86_sig_blocked = x86_sig_blocked | (1 << (sig - 1)); }
+    if (fl & 0x80000000) != 0 { x86_sa_h[sig] = 0; }
+    x86_r[4] = f; x86_r[7] = sig; x86_r[0] = 0;
+    if (fl & 4) != 0 { x86_r[6] = si; x86_r[2] = uc; }
+    x86_rip = h;
+}
+
+// deliver the pending signals that are not blocked (one at a time: the handler blocks its own signal)
+void x86_sig_dispatch() {
+    while x86_running == 1 {
+        i64 ready = x86_sig_pending & (0 - 1 - x86_sig_blocked);
+        if ready == 0 { return; }
+        i64 sig = 1;
+        while ((ready >> (sig - 1)) & 1) == 0 { sig += 1; }
+        x86_sig_pending = x86_sig_pending & (0 - 1 - (1 << (sig - 1)));
+        x86_deliver(sig, 0, 0);
+        if x86_sa_h[sig] > 1 { return; }
+    }
+}
+
+// a signal that came from another process (kill): simucli watched it for the program
+void x86_sig_poll() {
+    if x86_sig_watch == 0 { return; }
+    for sig in 1..65 {
+        if ((x86_sig_watch >> (sig - 1)) & 1) == 1 && std_sig_seen[sig] == 1 { std_sig_seen[sig] = 0; x86_sig_pending = x86_sig_pending | (1 << (sig - 1)); }
+    }
+}
+
+// rt_sigaction
+i64 x86_sys_sigaction(i64 sig, i64 act, i64 old, i64 size) {
+    if sig <= 0 || sig > 64 || sig == 9 || sig == 19 || size != 8 { return -22; }
+    if old != 0 {
+        if old < 0 || old + 32 > x86_gsize { return -14; }
+        x86_wr(old, 8, x86_sa_h[sig]); x86_wr(old + 8, 8, x86_sa_f[sig]); x86_wr(old + 16, 8, x86_sa_r[sig]); x86_wr(old + 24, 8, x86_sa_m[sig]);
+    }
+    if act != 0 {
+        if act < 0 || act + 32 > x86_gsize { return -14; }
+        x86_sa_h[sig] = x86_rd(act, 8); x86_sa_f[sig] = x86_rd(act + 8, 8); x86_sa_r[sig] = x86_rd(act + 16, 8); x86_sa_m[sig] = x86_rd(act + 24, 8);
+        i64 bit = 1 << (sig - 1);
+        if x86_sa_h[sig] > 1 { x86_sig_watch = x86_sig_watch | bit; Signal::watch(sig); }
+        else { x86_sig_watch = x86_sig_watch & (0 - 1 - bit); if x86_sa_h[sig] == 1 { Signal::ignore(sig); } else { Signal::restore(sig); } }
+    }
+    return 0;
+}
+
+// rt_sigprocmask: how 0 block, 1 unblock, 2 set
+i64 x86_sys_sigprocmask(i64 how, i64 set, i64 old, i64 size) {
+    if size != 8 { return -22; }
+    if old != 0 {
+        if old < 0 || old + 8 > x86_gsize { return -14; }
+        x86_wr(old, 8, x86_sig_blocked);
+    }
+    if set != 0 {
+        if set < 0 || set + 8 > x86_gsize { return -14; }
+        i64 m = x86_rd(set, 8) & (0 - 1 - 256 - 65536);               // SIGKILL (bit 8) and SIGSTOP (bit 18) cannot be blocked
+        if how == 0 { x86_sig_blocked = x86_sig_blocked | m; }
+        else if how == 1 { x86_sig_blocked = x86_sig_blocked & (0 - 1 - m); }
+        else if how == 2 { x86_sig_blocked = m; }
+        else { return -22; }
+    }
+    return 0;
+}
+
+// rt_sigreturn: the registers come back from the frame (rsp points after the return address)
+i64 x86_sys_sigreturn() {
+    i64 uc = x86_r[4];
+    for k in 0..16 { x86_r[x86_sigreg(k)] = x86_rd(uc + 40 + k * 8, 8); }
+    x86_pc = x86_rd(uc + 40 + 16 * 8, 8);
+    x86_flags_set(x86_rd(uc + 40 + 17 * 8, 8));
+    x86_sig_blocked = x86_rd(uc + 296, 8) & (0 - 1 - 256 - 65536);
+    xt_switched = 1;                                                  // the registers are all set: the caller does not write the result
+    return 0;
+}
+
+// kill / tkill / tgkill of this process (or of a pid that is ours): the signal is pending at once; another process gets a real signal
+i64 x86_sys_kill(i64 pid, i64 sig) {
+    if sig < 0 || sig > 64 { return -22; }
+    if pid == Sys::getpid() || pid == 0 {
+        if sig == 0 { return 0; }
+        x86_sig_pending = x86_sig_pending | (1 << (sig - 1));
+        return 0;
+    }
+    return Sys::kill(pid, sig);
+}
+
 i64 x86_do_syscall() {
     i64 nr = x86_r[0];
     i64 a1 = x86_r[7]; i64 a2 = x86_r[6]; i64 a3 = x86_r[2]; i64 a4 = x86_r[10];
@@ -721,7 +854,8 @@ i64 x86_do_syscall() {
         if a1 > 0 && a1 + 8 <= x86_gsize { x86_wr(a1, 8, t); }
         return t;
     }
-    if nr == 200 || nr == 234 { Sys::exit(134); }              // tkill, tgkill: the program ends itself (abort)
+    if nr == 200 { return x86_sys_kill(Sys::getpid(), a2); }     // tkill: a thread of this program
+    if nr == 234 { return x86_sys_kill(Sys::getpid(), a3); }     // tgkill
     if nr == 7 {                                               // poll: every descriptor is ready (a read then waits by itself)
         if a1 <= 0 || a2 < 0 || a2 > 64 || a1 + 8 * a2 > x86_gsize { return -14; }
         for i = 0 < a2; i++ { x86_wr(a1 + 8 * i + 6, 2, x86_rd(a1 + 8 * i + 4, 2) & 5); }
@@ -790,7 +924,10 @@ i64 x86_do_syscall() {
         if a2 <= 0 || a3 < 0 || a2 + a3 > x86_gsize { return -14; }
         return Sys::getdents(a1, (x86_gm + a2), a3);
     }
-    if nr == 13 || nr == 14 { return 0; }                        // rt_sigaction, rt_sigprocmask: there are no signals here
+    if nr == 13 { return x86_sys_sigaction(a1, a2, a3, a4); }       // rt_sigaction
+    if nr == 14 { return x86_sys_sigprocmask(a1, a2, a3, a4); }     // rt_sigprocmask
+    if nr == 15 { return x86_sys_sigreturn(); }                     // rt_sigreturn
+    if nr == 62 { return x86_sys_kill(a1, a2); }                    // kill
     if nr == 21 || nr == 269 {                                   // access, faccessat: can the file be seen
         i64 pp = a2; i64 dfd = -100;
         if nr == 21 { pp = a1; } else if a1 != FD_HERE { dfd = a1; }
@@ -1853,6 +1990,8 @@ void x86_step() {
             i64 srv = x86_do_syscall();
             if xt_switched == 1 { xt_switched = 0; }                                         // the thread changed: the registers (and the result) are those of the new thread
             else { x86_r[0] = srv; x86_r[1] = x86_pc; x86_r[11] = (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 0x202; }
+            if x86_sig_watch != 0 { x86_sig_poll(); }
+            if x86_sig_pending != 0 && x86_running == 1 { x86_rip = x86_pc; x86_sig_dispatch(); x86_pc = x86_rip; }       // a signal that is pending is told now (the next instruction boundary)
         }
         else if op2 == 0x0b { x86_fault("ud2"); }
         else if op2 == 0x1f || op2 == 0x1e || op2 == 0x18 { x86_modrm(0); }
@@ -2161,13 +2300,26 @@ i64 x86_go() {
     i64 why = 0;
     std_sig_seen[2] = 0;
     Signal::watch(2);                                             // Ctrl-C stops the run (it does not end simucli)
+    while true {
     while x86_running == 1 {
-        if (x86_icount & 1023) == 0 && std_sig_seen[2] == 1 { x86_running = 0; why = 3; break; }
+        if (x86_icount & 1023) == 0 {
+            if std_sig_seen[2] == 1 && x86_sa_h[2] <= 1 { x86_running = 0; why = 3; break; }       // Ctrl-C ends the run unless the program handles SIGINT
+            if x86_sig_watch != 0 { x86_sig_poll(); if x86_sig_pending != 0 { x86_sig_dispatch(); } }
+        }
         if x86_trace == 1 { x86_trace_line(); }
         if x86_os_on == 1 && x86_rip >= x86_os_hook && x86_rip < x86_os_hook + 4096 { x86_os^.call(); } else { x86_step(); }
         x86_icount += 1;
         if xt_n > 1 { x86_thr_tick(); }
         if x86_ilimit > 0 && x86_icount >= x86_ilimit { x86_running = 0; why = 2; }
+    }
+    if x86_fault_sig != 0 && why == 0 {                                       // a fault that the program handles: SIGSEGV with the address (code 1: the page is not there)
+        i64 fs = x86_fault_sig;
+        x86_fault_sig = 0;
+        x86_running = 1;
+        x86_deliver(fs, 1, x86_fault_addr);
+        continue;
+    }
+    break;
     }
     Signal::restore(2);
     return why;
