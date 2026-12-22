@@ -35,6 +35,7 @@ T static void run(int i, int j) {
     p8("slli16", _mm256_slli_epi16(a, 3)); p8("srli32", _mm256_srli_epi32(a, 5)); p8("srai16", _mm256_srai_epi16(a, 4)); p8("srli64", _mm256_srli_epi64(a, 9)); p8("slli64", _mm256_slli_epi64(a, 7));
     p8("srli_si", _mm256_srli_si256(a, 5)); p8("slli_si", _mm256_slli_si256(a, 3));
     say("movemask8", _mm256_movemask_epi8(a)); say("testz", _mm256_testz_si256(a, b)); say("testc", _mm256_testc_si256(a, b));
+    p8("hadd16", _mm256_hadd_epi16(a, b)); p8("hadd32", _mm256_hadd_epi32(a, b)); p8("hsub16", _mm256_hsub_epi16(a, b)); p8("hsub32", _mm256_hsub_epi32(a, b)); p8("hadds16", _mm256_hadds_epi16(a, b)); p8("hsubs16", _mm256_hsubs_epi16(a, b)); p8("sad", _mm256_sad_epu8(a, b));
     p8("abs8", _mm256_abs_epi8(a)); p8("abs32", _mm256_abs_epi32(a));
     // 128 bit forms (the upper half of the destination is cleared)
     __m128i x = _mm256_castsi256_si128(a), y = _mm256_castsi256_si128(b);
@@ -61,6 +62,16 @@ T static void runf(int i, int j) {
     PD("permpd", _mm256_permute4x64_pd(c, 0x4b)); PD("blendpd", _mm256_blend_pd(c, d, 5)); PD("shufpd", _mm256_shuffle_pd(c, d, 0x5)); PD("unpcklpd", _mm256_unpacklo_pd(c, d));
     __m128d e = _mm256_castpd256_pd128(c), f = _mm256_castpd256_pd128(d);
     p4("x_addsd", _mm_castpd_si128(_mm_add_sd(e, f))); p4("x_divsd", _mm_castpd_si128(_mm_div_sd(e, _mm_add_sd(f, _mm_set_sd(1.0))))); p4("x_fmaddsd", _mm_castpd_si128(_mm_fmadd_sd(e, f, e)));
+    PS("cvtdq2ps", _mm256_cvtepi32_ps(_mm256_cvtps_epi32(_mm256_mul_ps(a, b)))); p8("cvtps2dq", _mm256_cvtps_epi32(_mm256_mul_ps(a, _mm256_set1_ps(1.5f)))); p8("cvttps2dq", _mm256_cvttps_epi32(_mm256_mul_ps(b, _mm256_set1_ps(-1.5f))));
+    p8("cvtps2dq_big", _mm256_cvtps_epi32(_mm256_mul_ps(a, _mm256_set1_ps(1e10f)))); PD("cvtps2pd", _mm256_cvtps_pd(_mm256_castps256_ps128(b)));
+    PS("cmpeq", _mm256_cmp_ps(a, b, _CMP_EQ_OQ)); PS("cmplt", _mm256_cmp_ps(a, b, _CMP_LT_OQ)); PS("cmple", _mm256_cmp_ps(a, b, _CMP_LE_OQ)); PS("cmpneq", _mm256_cmp_ps(a, b, _CMP_NEQ_UQ));
+    PS("cmpunord", _mm256_cmp_ps(a, _mm256_div_ps(b, _mm256_setzero_ps()), _CMP_UNORD_Q)); PS("cmpge", _mm256_cmp_ps(a, b, _CMP_GE_OQ)); PS("cmpgt", _mm256_cmp_ps(a, b, _CMP_GT_OQ));
+    PD("cmppd", _mm256_cmp_pd(_mm256_loadu_pd(dpat[i % 3]), _mm256_loadu_pd(dpat[j % 3]), _CMP_LT_OQ));
+    p4("x_cmpss", _mm_castps_si128(_mm_cmp_ss(x, y, _CMP_LE_OQ))); p4("x_cmpsd", _mm_castpd_si128(_mm_cmp_sd(_mm256_castpd256_pd128(_mm256_loadu_pd(dpat[i % 3])), _mm256_castpd256_pd128(_mm256_loadu_pd(dpat[j % 3])), _CMP_NLT_UQ)));
+    say("comiss", _mm_comilt_ss(x, y) * 4 + _mm_comieq_ss(x, y) * 2 + _mm_ucomigt_ss(x, y)); say("comisd", _mm_comilt_sd(_mm256_castpd256_pd128(c), _mm256_castpd256_pd128(d)) * 2 + _mm_comieq_sd(_mm256_castpd256_pd128(c), _mm256_castpd256_pd128(d)));
+    say("testps", _mm256_testz_ps(a, b) * 4 + _mm256_testc_ps(a, b) * 2 + _mm256_testz_pd(c, d));
+    say("cvtsi2sd", 0); p4("x_cvtsi2ss", _mm_castps_si128(_mm_cvtsi32_ss(x, (int)(i * 1000 - 77)))); p4("x_cvtsi2sd", _mm_castpd_si128(_mm_cvtsi64_sd(e, (long long)i * 1234567890123LL - 5)));
+    say("cvttss2si", _mm_cvttss_si32(_mm_mul_ss(y, _mm_set_ss(-3.7f)))); say("cvttsd2si64", _mm_cvttsd_si64(_mm_mul_sd(f, _mm_set_sd(-3.7e10)))); say("cvttss2si_big", _mm_cvttss_si32(_mm_mul_ss(y, _mm_set_ss(1e12f))));
     PS("bcastss", _mm256_broadcast_ss(&fpat[i][3])); PD("bcastsd", _mm256_broadcast_sd(&dpat[i % 3][1]));
 }
 int main(void) {

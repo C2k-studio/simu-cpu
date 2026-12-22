@@ -3549,10 +3549,87 @@ bool x86_avx_op(i64 oc) {
         } }
         av_put(dst, @r[0], l256); return true;
     }
+    // ---- compares, conversions, ucomis, horizontal add (map 1)
+    if mp == 1 && oc == 0xc2 {                                                                                              // vcmpps / pd / ss / sd by the predicate in imm
+        i64 w = 4; if pp == 1 || pp == 3 { w = 8; }
+        bool scalar = pp >= 2;
+        i64 cnt = nq * 8 / w; if scalar { cnt = 1; }
+        for k in 0..4 { r[k] = a[k]; } if scalar { r[2] = 0; r[3] = 0; }
+        for k in 0..cnt {
+            double x = 0.0; double y = 0.0;
+            if w == 4 { x = (double)x86_f32_of(av_ln(@a[0], 4, k)); y = (double)x86_f32_of(av_ln(@b[0], 4, k)); } else { x = x86_f64_of(av_ln(@a[0], 8, k)); y = x86_f64_of(av_ln(@b[0], 8, k)); }
+            bool un = x != x || y != y; bool res = false; i64 pr = imm & 15;
+            if pr == 0 { res = !un && x == y; } else if pr == 1 { res = !un && x < y; } else if pr == 2 { res = !un && x <= y; } else if pr == 3 { res = un; }
+            else if pr == 4 { res = un || x != y; } else if pr == 5 { res = un || !(x < y); } else if pr == 6 { res = un || !(x <= y); } else if pr == 7 { res = !un; }
+            else if pr == 8 { res = un || x == y; } else if pr == 9 { res = un || !(x >= y); } else if pr == 10 { res = un || !(x > y); } else if pr == 11 { res = false; }
+            else if pr == 12 { res = !un && x != y; } else if pr == 13 { res = !un && x >= y; } else if pr == 14 { res = !un && x > y; } else { res = true; }
+            i64 v = 0; if res { v = 0 - 1; }
+            av_lp(@r[0], w, k, v);
+        }
+        av_put(dst, @r[0], l256 && !scalar); return true;
+    }
+    if mp == 1 && (oc == 0x2e || oc == 0x2f) {                                                                              // vucomiss / sd, vcomiss / sd
+        i64 w = 4; if pp == 1 { w = 8; }
+        av_rm(@b[0], 1); av_reg(dst, @a[0]);
+        double x = 0.0; double y = 0.0;
+        if w == 4 { x = (double)x86_f32_of(a[0] & 0xffffffff); y = (double)x86_f32_of(b[0] & 0xffffffff); } else { x = x86_f64_of(a[0]); y = x86_f64_of(b[0]); }
+        x86_zf = 0; x86_pf = 0; x86_cf = 0; x86_of = 0; x86_sf = 0; x86_af = 0;
+        if x != x || y != y { x86_zf = 1; x86_pf = 1; x86_cf = 1; } else if x < y { x86_cf = 1; } else if x == y { x86_zf = 1; }
+        return true;
+    }
+    if mp == 1 && oc == 0x5b {                                                                                              // vcvtdq2ps (pp 0), vcvtps2dq (1), vcvttps2dq (2)
+        for k in 0..(nq * 2) {
+            i64 v = 0;
+            if pp == 0 { v = x86_bits_of_f32((float)av_lns(@b[0], 4, k)); }
+            else { double x = (double)x86_f32_of(av_ln(@b[0], 4, k)); v = 0 - 2147483648;
+                if x == x && x > -2147483649.0 && x < 2147483648.0 { if pp == 2 { v = (i64)Math::trunc(x); } else { v = (i64)x86_round_d(x, 0); } } }
+            av_lp(@r[0], 4, k, v);
+        }
+        av_put(dst, @r[0], l256); return true;
+    }
+    if mp == 1 && oc == 0x5a && pp == 0 {                                                                                   // vcvtps2pd: the source is the low half
+        av_rm(@b[0], 2);
+        for k in 0..nq { av_lp(@r[0], 8, k, x86_bits_of_f64((double)x86_f32_of(av_ln(@b[0], 4, k)))); }
+        av_put(dst, @r[0], l256); return true;
+    }
+    if mp == 1 && (oc == 0x2a || oc == 0x2c) && pp >= 2 {                                                                   // vcvtsi2ss / sd, vcvttss2si / sd2si
+        i64 w = 4; if x86_vx_w == 1 { w = 8; } bool dbl = pp == 3;
+        if oc == 0x2a {
+            i64 iv = x86_sx(x86_rm_read(w), w); r[0] = a[0]; r[1] = a[1];
+            if dbl { r[0] = x86_bits_of_f64((double)iv); } else { r[0] = (a[0] & ~0xffffffff) | (x86_bits_of_f32((float)iv) & 0xffffffff); }
+            av_put(dst, @r[0], false); return true;
+        }
+        av_rm(@b[0], 1); double x = 0.0;
+        if dbl { x = x86_f64_of(b[0]); } else { x = (double)x86_f32_of(b[0] & 0xffffffff); }
+        i64 lim = 2147483648; i64 v = 0 - 2147483648;
+        if w == 8 { v = 0 - 9223372036854775807 - 1; }
+        bool okr = false; if w == 4 { okr = x == x && x > -2147483649.0 && x < 2147483648.0; } else { okr = x == x && x >= -9223372036854775808.0 && x < 9223372036854775808.0; }
+        if okr { v = (i64)Math::trunc(x); }
+        x86_setr(dst, w, v, x86_rex); lim = 0; return true;
+    }
+    if mp == 1 && pp == 3 && oc == 0xf0 { av_rm(@b[0], nq); av_put(dst, @b[0], l256); return true; }
+    if mp == 1 && pp == 1 && oc == 0xf6 {                                                                                   // vpsadbw
+        for q in 0..nq { i64 sm = 0; for k in 0..8 { i64 x = av_ln(@a[0], 1, q * 8 + k); i64 y = av_ln(@b[0], 1, q * 8 + k); if x > y { sm = sm + x - y; } else { sm = sm + y - x; } } r[q] = sm; }
+        av_put(dst, @r[0], l256); return true;
+    }
     // ---- map 2: shuffles, min / max, multiplies, broadcasts, variable shifts, FMA
     if mp == 2 {
         if oc == 0x00 { for ln in 0..(nq / 2) { for k in 0..16 { i64 m = av_ln(@b[0], 1, ln * 16 + k); i64 v = 0; if (m & 128) == 0 { v = av_ln(@a[0], 1, ln * 16 + (m & 15)); } av_lp(@r[0], 1, ln * 16 + k, v); } } av_put(dst, @r[0], l256); return true; }      // vpshufb
         if oc >= 0x1c && oc <= 0x1e { i64 w = 1; if oc == 0x1d { w = 2; } if oc == 0x1e { w = 4; } for k in 0..(nq * 8 / w) { i64 v = av_lns(@b[0], w, k); if v < 0 { v = 0 - v; } av_lp(@r[0], w, k, v); } av_put(dst, @r[0], l256); return true; }   // vpabs
+        if oc >= 0x01 && oc <= 0x08 && oc != 0x04 && oc != 0x00 {                                                           // vphaddw d, vphsubw d, vphaddsw, vphsubsw (no 0x04: pmaddubsw)
+            bool sub = oc == 0x05 || oc == 0x06 || oc == 0x07; bool sat = oc == 0x03 || oc == 0x07;
+            i64 w = 2; if oc == 0x02 || oc == 0x06 { w = 4; }
+            if oc == 0x08 { return false; }
+            i64 per = 16 / w;
+            for ln in 0..(nq / 2) { for k in 0..per {
+                i64 base = ln * per; i64 j = k; i64 x = 0; i64 y = 0;
+                if k < per / 2 { x = av_lns(@a[0], w, base + 2 * k); y = av_lns(@a[0], w, base + 2 * k + 1); } else { j = k - per / 2; x = av_lns(@b[0], w, base + 2 * j); y = av_lns(@b[0], w, base + 2 * j + 1); }
+                i64 v = x + y; if sub { v = x - y; } if sat { v = av_sat(v, 0 - 32768, 32767); }
+                av_lp(@r[0], w, base + k, v);
+            } }
+            av_put(dst, @r[0], l256); return true;
+        }
+        if oc == 0x0e || oc == 0x0f { i64 w = 4; if oc == 0x0f { w = 8; } bool zf = true; bool cf = true; for k in 0..(nq * 8 / w) { i64 sg = 1 << (w * 8 - 1); if (av_ln(@a[0], w, k) & sg & av_ln(@b[0], w, k)) != 0 { zf = false; } if ((~av_ln(@a[0], w, k)) & sg & av_ln(@b[0], w, k)) != 0 { cf = false; } } x86_zf = 0; if zf { x86_zf = 1; } x86_cf = 0; if cf { x86_cf = 1; } x86_of = 0; x86_sf = 0; x86_af = 0; x86_pf = 0; return true; }   // vtestps, vtestpd
         if oc == 0x2b { for ln in 0..(nq / 2) { for k in 0..8 { i64 v = 0; if k < 4 { v = av_lns(@a[0], 4, ln * 4 + k); } else { v = av_lns(@b[0], 4, ln * 4 + k - 4); } av_lp(@r[0], 2, ln * 8 + k, av_sat(v, 0, 65535)); } } av_put(dst, @r[0], l256); return true; }       // vpackusdw
         if oc == 0x40 { for k in 0..(nq * 2) { av_lp(@r[0], 4, k, av_lns(@a[0], 4, k) * av_lns(@b[0], 4, k)); } av_put(dst, @r[0], l256); return true; }                                   // vpmulld
         if oc >= 0x38 && oc <= 0x3f {                                                                                       // pmin / pmax: 38 sb, 39 sd, 3a uw, 3b ud, 3c sb, 3d sd, 3e uw, 3f ud
