@@ -1614,7 +1614,7 @@ void sm_do_branch_misc(i64 w) {
         i64 bit = (((w >> 31) & 1) << 5) | ((w >> 19) & 31);
         i64 v = 0;
         if (w & 31) != 31 { v = sm_X[w & 31]; }
-        bool set = ((v >> bit) & 1) == 1;
+        bool set = ((v >> bit) & 1) == 0;                    // tbz: the branch is taken when the bit is zero; tbnz (bit 24): when it is one
         if ((w >> 24) & 1) == 1 { set = !set; }
         if set { sm_next_pc = sm_pc + sm_sx((w >> 5) & 0x3FFF, 14) * 4; }
         return;
@@ -1667,6 +1667,7 @@ void sm_do_branch_misc(i64 w) {
 
 void sm_do_loadstore(i64 w) {
     i64 vbit = (w >> 26) & 1;
+    if (w & 0xBF800000) == 0x0C000000 || (w & 0xBF800000) == 0x0C800000 || (w & 0xBF800000) == 0x0D000000 || (w & 0xBF800000) == 0x0D800000 { sm_do_vstruct(w); return; }
     // exclusive and acquire / release (ldxr, stxr, ldaxr, stlxr, ldar, stlr): one thread, so the monitor always succeeds
     if (w & 0x3F000000) == 0x08000000 && vbit == 0 {
         i64 size = (w >> 30) & 3;
@@ -2019,6 +2020,65 @@ void sm_vdone(i64 rd, i64 q) {
 }
 double sm_vf(i64 bits_value, i64 bits) { if bits == 32 { return sm_s_to_d(bits_value); } return Math::from_bits(bits_value); }
 i64 sm_vb(double d, i64 bits) { if bits == 32 { return sm_d_to_s(d); } return Math::to_bits(d); }
+
+// ---------------------------------------------------------------- NEON loads and stores of structures: ld1 .. ld4, st1 .. st4 (whole vectors, interleaved), single lanes and ld1r .. ld4r; with a post-index
+// element e of a register: sm_elem_get / sm_elem_set (any size of 8, 16, 32 or 64 bits)
+i64 sm_elem_get(i64 r, i64 i, i64 bits) { return sm_lane(r, i, bits); }
+void sm_elem_set(i64 r, i64 i, i64 bits, i64 v) {
+    sm_vlo = sm_VL[r]; sm_vhi = sm_VH[r];
+    sm_put(i, bits, v);
+    sm_VL[r] = sm_vlo; sm_VH[r] = sm_vhi;
+}
+void sm_do_vstruct(i64 w) {
+    i64 q = (w >> 30) & 1; i64 load = (w >> 22) & 1; i64 post = (w >> 23) & 1;
+    i64 rm = (w >> 16) & 31; i64 rn = (w >> 5) & 31; i64 rt = w & 31;
+    i64 addr = sm_getsp(rn, 1); i64 start = addr; i64 total = 0;
+    if (w & 0x01000000) == 0 {                                              // multiple structures
+        i64 opc = (w >> 12) & 15; i64 size = (w >> 10) & 3;
+        i64 rpt = 1; i64 selem = 1;
+        if opc == 0 { rpt = 1; selem = 4; } else if opc == 2 { rpt = 4; selem = 1; } else if opc == 4 { rpt = 1; selem = 3; } else if opc == 6 { rpt = 3; selem = 1; }
+        else if opc == 7 { rpt = 1; selem = 1; } else if opc == 8 { rpt = 1; selem = 2; } else if opc == 10 { rpt = 2; selem = 1; } else { sm_bad(w, "vector structure"); return; }
+        i64 esize = 8 << size; i64 eb = esize / 8; i64 elems = (64 << q) / esize;
+        for r in 0..rpt { for e in 0..elems { for sl in 0..selem {
+            i64 tt = (rt + r + sl) & 31;
+            if load == 1 {
+                i64 v = sm_ld(addr, 8);
+                if eb < 8 { v = sm_ld(addr, eb); }
+                if e == 0 && sl >= 0 && (r + sl) >= 0 { }
+                sm_elem_set(tt, e, esize, v);
+            } else { i64 v = sm_elem_get(tt, e, esize); sm_st(addr, eb, v); }
+            addr += eb;
+        } } }
+        if load == 1 && q == 0 { for r in 0..rpt { for sl in 0..selem { sm_VH[(rt + r + sl) & 31] = 0; } } }
+        total = addr - start;
+    } else {                                                                // one structure: a lane, or (load only) replicated into every lane
+        i64 opc = (w >> 13) & 7; i64 sbit = (w >> 12) & 1; i64 size = (w >> 10) & 3; i64 rbit = (w >> 21) & 1;
+        i64 selem = (((opc & 1) << 1) | rbit) + 1;
+        i64 scale = opc >> 1;
+        if scale == 3 {                                                      // ldNr
+            i64 esize = 8 << size; i64 eb = esize / 8; i64 elems = (64 << q) / esize;
+            for sl in 0..selem {
+                i64 v = sm_ld(addr, eb); addr += eb;
+                i64 tt = (rt + sl) & 31;
+                sm_vlo = 0; sm_vhi = 0;
+                for e in 0..elems { sm_put(e, esize, v); }
+                sm_vdone(tt, q);
+            }
+        } else {
+            i64 esize = 8; i64 index = (q << 3) | (sbit << 2) | size;
+            if scale == 1 { esize = 16; index = (q << 2) | (sbit << 1) | (size >> 1); }
+            else if scale == 2 { if (size & 1) == 0 { esize = 32; index = (q << 1) | sbit; } else { esize = 64; index = q; } }
+            i64 eb = esize / 8;
+            for sl in 0..selem {
+                i64 tt = (rt + sl) & 31;
+                if load == 1 { i64 v = sm_ld(addr, eb); sm_elem_set(tt, index, esize, v); } else { sm_st(addr, eb, sm_elem_get(tt, index, esize)); }
+                addr += eb;
+            }
+        }
+        total = addr - start;
+    }
+    if post == 1 { if rm == 31 { sm_setsp(rn, start + total, 1); } else { sm_setsp(rn, start + sm_getx(rm, 1), 1); } }
+}
 
 // true: the instruction was done
 bool sm_do_vec(i64 w) {
