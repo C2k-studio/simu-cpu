@@ -2,7 +2,7 @@
 // permutes, blends, insert / extract of 128 bits, packed and scalar floats, movemask, ptest, FMA (all forms). The expected output is what qemu-x86_64 prints (test_x86.sh compares simucli with it at five optimisation levels).
 #include <immintrin.h>
 #include "rt.h"
-#define T __attribute__((target("avx2,fma"), noinline))
+#define T __attribute__((target("avx2,fma,f16c"), noinline))
 static u64 pat[][4] = {{0, 0, 0, 0}, {1, 2, 3, 4}, {0x8000000000000000UL, 0x7fffffffffffffffUL, 0x0123456789abcdefUL, 0xfedcba9876543210UL}, {0xffffffffffffffffUL, 0xffffffffffffffffUL, 0, 0xffffffffffffffffUL},
     {0x00ff00ff80008000UL, 0x7f7f808001010202UL, 0x0000800000007fffUL, 0xffff8000ffff7fffUL}, {0x0000000300000002UL, 0x0000000700000001UL, 0x0000001f0000000fUL, 0x0000002000000005UL}};
 #define NP (sizeof(pat) / sizeof(pat[0]))
@@ -72,6 +72,15 @@ T static void runf(int i, int j) {
     say("testps", _mm256_testz_ps(a, b) * 4 + _mm256_testc_ps(a, b) * 2 + _mm256_testz_pd(c, d));
     say("cvtsi2sd", 0); p4("x_cvtsi2ss", _mm_castps_si128(_mm_cvtsi32_ss(x, (int)(i * 1000 - 77)))); p4("x_cvtsi2sd", _mm_castpd_si128(_mm_cvtsi64_sd(e, (long long)i * 1234567890123LL - 5)));
     say("cvttss2si", _mm_cvttss_si32(_mm_mul_ss(y, _mm_set_ss(-3.7f)))); say("cvttsd2si64", _mm_cvttsd_si64(_mm_mul_sd(f, _mm_set_sd(-3.7e10)))); say("cvttss2si_big", _mm_cvttss_si32(_mm_mul_ss(y, _mm_set_ss(1e12f))));
+    PS("dpps", _mm256_dp_ps(a, b, 0xf1)); PS("dpps2", _mm256_dp_ps(a, b, 0x7e)); PS("dpps3", _mm256_dp_ps(a, b, 0xff));
+    { float ho[8] = {0.0f, 1.0f, -2.5f, 65504.0f, 1e-7f, 0.333333f, 100000.0f, 5.96e-8f}; __m256 hv = _mm256_loadu_ps(ho); __m128i h = _mm256_cvtps_ph(_mm256_mul_ps(hv, _mm256_set1_ps((float)(i + 1))), 0); p4("cvtps2ph", h); PS("cvtph2ps", _mm256_cvtph_ps(h)); PS("cvtph2ps_x", _mm256_cvtph_ps(_mm_set_epi16(0x7c00, (short)0xfc00, 0x3c00, 0x0001, 0x03ff, 0x0400, (short)0x8000, 0x7bff))); }
+    { u64 mem[4] = {0x1111111122222222UL, 0x3333333344444444UL, 0x5555555566666666UL, 0x7777777788888888UL}; __m256i mk = ld((i + j) % NP); p8("maskload32", _mm256_maskload_epi32((int *)mem, mk)); p8("maskload64", _mm256_maskload_epi64((long long *)mem, mk)); PS("maskloadps", _mm256_maskload_ps((float *)mem, mk));
+      _mm256_maskstore_epi32((int *)mem, mk, ld(i)); p8("maskstored", _mm256_loadu_si256((__m256i *)mem)); _mm256_maskstore_epi64((long long *)mem, mk, ld(j)); p8("maskstoreq", _mm256_loadu_si256((__m256i *)mem)); }
+    { int tab[32]; for (int q = 0; q < 32; q++) tab[q] = q * 1000 + 7; long long tq[16]; for (int q = 0; q < 16; q++) tq[q] = (long long)q * 0x100000001LL;
+      __m256i ix = _mm256_setr_epi32(3, 0, 31, 5, 8, 8, 1, 30); __m256i mk = ld((i + j) % NP);
+      p8("gatherdd", _mm256_i32gather_epi32(tab, ix, 4)); p8("gatherdd_m", _mm256_mask_i32gather_epi32(ld(i), tab, ix, mk, 4)); p8("gatherqd", _mm256_castsi128_si256(_mm256_i64gather_epi32(tab, _mm256_setr_epi64x(1, 30, 2, 9), 4)));
+      p8("gatherdq", _mm256_i32gather_epi64(tq, _mm256_castsi256_si128(_mm256_setr_epi32(3, 0, 15, 5, 0, 0, 0, 0)), 8)); p8("gatherqq_m", _mm256_mask_i64gather_epi64(ld(j), tq, _mm256_setr_epi64x(1, 15, 2, 9), mk, 8));
+      PS("gatherps", _mm256_i32gather_ps((float *)tab, ix, 4)); }
     PS("bcastss", _mm256_broadcast_ss(&fpat[i][3])); PD("bcastsd", _mm256_broadcast_sd(&dpat[i % 3][1]));
 }
 int main(void) {

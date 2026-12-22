@@ -3378,17 +3378,64 @@ double av_fma(double a, double b, double c) {
     if low == 0.0 { return s; }                                       // nothing was lost: the sum as it is (keeps the sign of a zero: -0 + -0 = -0)
     return s + low;
 }
+double av_h2f(i64 h) {                                                                          // a half float (16 bits) as a double
+    i64 sg = (h >> 15) & 1; i64 e = (h >> 10) & 31; i64 m = h & 1023; double v = 0.0;
+    if e == 31 { return x86_f64_of((sg << 63) | (2047 << 52) | (m << 42)); }
+    if e == 0 { v = (double)m * 5.960464477539063e-8; if sg == 1 { v = 0.0 - v; } if m == 0 && sg == 1 { return x86_f64_of(1 << 63); } return v; }
+    return x86_f64_of((sg << 63) | ((e - 15 + 1023) << 52) | (m << 42));
+}
+i64 av_f2h(i64 fb) {                                                                            // 32 bit float bits to a half float, round to nearest even
+    i64 sg = (fb >> 31) & 1; i64 e = (fb >> 23) & 255; i64 m = fb & 0x7fffff; i64 hs = sg << 15;
+    if e == 255 { if m == 0 { return hs | 0x7c00; } return hs | 0x7e00 | (m >> 13); }
+    i64 ex = e - 127 + 15;
+    if ex >= 31 { return hs | 0x7c00; }
+    if ex <= 0 {
+        i64 full = m | 0x800000; i64 sh = 14 - ex;
+        if sh > 24 || e == 0 { return hs; }
+        i64 h = full >> sh; i64 rem = full & ((1 << sh) - 1); i64 half = 1 << (sh - 1);
+        if rem > half || (rem == half && (h & 1) == 1) { h = h + 1; }
+        return hs | h;
+    }
+    i64 h = (ex << 10) | (m >> 13); i64 rem = m & 0x1fff;
+    if rem > 4096 || (rem == 4096 && (h & 1) == 1) { h = h + 1; }
+    return hs | h;
+}
 bool x86_avx_op(i64 oc) {
     i64 mp = x86_vx_map; i64 pp = x86_vx_pp; bool l256 = x86_vx_l == 1;
     i64 nq = 2; if l256 { nq = 4; }
     i64 imm = 0;
     // opcodes without a modrm byte
     if mp == 1 && oc == 0x77 { if l256 { for r in 0..16 { x86_xl[r] = 0; x86_xh[r] = 0; x86_yl[r] = 0; x86_yh[r] = 0; } } else { for r in 0..16 { x86_yl[r] = 0; x86_yh[r] = 0; } } return true; }     // vzeroall, vzeroupper
-    bool wantimm = (mp == 3) || (mp == 1 && (oc == 0x70 || oc == 0xc6 || oc == 0xc2 || oc == 0x71 || oc == 0x72 || oc == 0x73));
+    bool wantimm = (mp == 3) || (mp == 1 && (oc == 0xc4 || oc == 0xc5 || oc == 0x70 || oc == 0xc6 || oc == 0xc2 || oc == 0x71 || oc == 0x72 || oc == 0x73));
     if mp == 2 && (oc >= 0xf2 && oc <= 0xf7) { return false; }                      // BMI1 / BMI2: the other part of x86_vex
     if mp == 3 && oc == 0xf0 { return false; }
     if mp != 1 && mp != 2 && mp != 3 { return false; }
+    i64 mpc = x86_pc;
     x86_modrm(0);
+    if mp == 2 && oc >= 0x90 && oc <= 0x93 && x86_ismem == 1 {                                                              // the gathers: the address has a vector index (VSIB), so the SIB byte is read again here
+        i64 end = x86_pc; x86_pc = mpc;
+        i64 mb = x86_fetch8(); i64 mo = mb >> 6; i64 sib = x86_fetch8();
+        i64 sc = sib >> 6; i64 ix = ((sib >> 3) & 7) | (x86_rexx << 3); i64 bs = sib & 7; i64 base = 0;
+        if bs == 5 && mo == 0 { base = x86_sx(x86_fetch32(), 4); } else { base = x86_r[bs | (x86_rexb << 3)]; }
+        if mo == 1 { base = base + x86_sx(x86_fetch8(), 1); } if mo == 2 { base = base + x86_sx(x86_fetch32(), 4); }
+        x86_pc = end;
+        i64 w = 4; if x86_vx_w == 1 { w = 8; }
+        i64 iw = 4; if oc == 0x91 || oc == 0x93 { iw = 8; }
+        i64 mx = w; if iw > mx { mx = iw; }
+        i64 cnt = (nq * 8) / mx;
+        i64 ia[4]; i64 mk[4]; i64 d[4]; av_reg(ix, @ia[0]); av_reg(x86_vx_v, @mk[0]); av_reg(x86_mdreg, @d[0]);
+        for k in 0..cnt {
+            if x86_shr(av_ln(@mk[0], w, k), w * 8 - 1) == 1 {
+                i64 off = av_lns(@ia[0], iw, k);
+                av_lp(@d[0], w, k, x86_rd(base + (off << sc), w));
+            }
+        }
+        if cnt * w < 16 { for k in 0..4 { if k * 8 >= cnt * w { d[k] = 0; } } }
+        if cnt * w <= 16 { d[2] = 0; d[3] = 0; }
+        av_put(x86_mdreg, @d[0], true);
+        for k in 0..4 { mk[k] = 0; } av_put(x86_vx_v, @mk[0], true);
+        return true;
+    }
     if wantimm { if x86_ismem == 0 || true { imm = x86_fetch8(); } }
     i64 a[4]; i64 b[4]; i64 r[4];
     av_reg(x86_vx_v, @a[0]);
@@ -3420,6 +3467,30 @@ bool x86_avx_op(i64 oc) {
     if mp == 1 && oc == 0x7e && pp == 1 { i64 w = 4; if x86_vx_w == 1 { w = 8; } av_reg(dst, @b[0]); x86_rm_write(w, b[0]); return true; }                     // vmovd / vmovq r/m, xmm
     if mp == 1 && oc == 0x7e && pp == 2 { av_rm(@b[0], 1); r[0] = b[0]; av_put(dst, @r[0], false); return true; }                                              // vmovq xmm, xmm/m64
     if mp == 1 && oc == 0xd6 { av_reg(dst, @b[0]); if x86_ismem == 1 { x86_wr(x86_ea, 8, b[0]); } else { r[0] = b[0]; av_put(x86_mdrm, @r[0], false); } return true; }  // vmovq xmm/m64, xmm
+    if mp == 2 && (oc == 0x2c || oc == 0x2d || oc == 0x2e || oc == 0x2f || oc == 0x8c || oc == 0x8e) && x86_ismem == 1 {      // vmaskmovps/pd, vpmaskmovd/q: only the lanes with the top bit of the mask in vvvv touch memory
+        i64 w = 4; if oc == 0x2d || oc == 0x2f { w = 8; } if (oc == 0x8c || oc == 0x8e) && x86_vx_w == 1 { w = 8; }
+        bool store = oc == 0x2e || oc == 0x2f || oc == 0x8e;
+        i64 src[4]; if store { av_reg(dst, @src[0]); }
+        for k in 0..(nq * 8 / w) {
+            bool on = x86_shr(av_ln(@a[0], w, k), w * 8 - 1) == 1;
+            if store { if on { x86_wr(x86_ea + k * w, w, av_ln(@src[0], w, k)); } }
+            else { i64 v = 0; if on { v = x86_rd(x86_ea + k * w, w); } av_lp(@r[0], w, k, v); }
+        }
+        if !store { av_put(dst, @r[0], l256); }
+        return true;
+    }
+    if mp == 2 && oc == 0x13 {                                                                                              // vcvtph2ps: the source is xmm or m64 / m128
+        av_rm(@b[0], 2);
+        for k in 0..(nq * 2) { av_lp(@r[0], 4, k, x86_bits_of_f32((float)av_h2f(av_ln(@b[0], 2, k)))); }
+        av_put(dst, @r[0], l256); return true;
+    }
+    if mp == 3 && oc == 0x1d {                                                                                              // vcvtps2ph xmm/m, reg, imm (round to nearest even)
+        av_reg(dst, @a[0]);
+        for k in 0..(nq * 2) { av_lp(@r[0], 2, k, av_f2h(av_ln(@a[0], 4, k))); }
+        if x86_ismem == 1 { for k in 0..(nq / 2) { x86_wr(x86_ea + 8 * k, 8, r[k]); } }
+        else { r[2] = 0; r[3] = 0; if !l256 { r[1] = r[1]; } av_put(x86_mdrm, @r[0], false); }
+        return true;
+    }
     av_rm(@b[0], nq);
     // ---- packed integer, two sources (map 1, 66): the lane width and the operation
     if mp == 1 && pp == 1 && (oc == 0xfc || oc == 0xfd || oc == 0xfe || oc == 0xd4 || oc == 0xf8 || oc == 0xf9 || oc == 0xfa || oc == 0xfb || oc == 0x74 || oc == 0x75 || oc == 0x76 || oc == 0x64 || oc == 0x65 || oc == 0x66
@@ -3485,8 +3556,10 @@ bool x86_avx_op(i64 oc) {
         } }
         av_put(dst, @r[0], l256); return true;
     }
+    if mp == 1 && pp == 1 && oc == 0xc4 { i64 v = 0; if x86_ismem == 1 { v = x86_rd(x86_ea, 2); } else { v = x86_getr(x86_mdrm, 8, x86_rex) & 0xffff; } r[0] = a[0]; r[1] = a[1]; av_lp(@r[0], 2, imm & 7, v); av_put(dst, @r[0], false); return true; }       // vpinsrw
+    if mp == 1 && pp == 1 && oc == 0xc5 { av_rm(@b[0], 2); x86_setr(dst, 8, av_ln(@b[0], 2, imm & 7), 0); return true; }                                                  // vpextrw r32, xmm, imm
     if mp == 1 && pp == 1 && oc == 0xd7 { i64 m = 0; for k in 0..(nq * 8) { if av_ln(@b[0], 1, k) >= 128 { m = m | (1 << k); } } x86_setr(dst, 4, m, x86_rex); return true; }    // pmovmskb
-    if mp == 1 && (oc == 0x50) { i64 w = 4; if pp == 1 { w = 8; } i64 m = 0; for k in 0..(nq * 8 / w) { if (av_ln(@b[0], w, k) >> (w * 8 - 1)) == 1 { m = m | (1 << k); } } x86_setr(dst, 4, m, x86_rex); return true; }    // vmovmskps / pd
+    if mp == 1 && (oc == 0x50) { i64 w = 4; if pp == 1 { w = 8; } i64 m = 0; for k in 0..(nq * 8 / w) { if x86_shr(av_ln(@b[0], w, k), w * 8 - 1) == 1 { m = m | (1 << k); } } x86_setr(dst, 4, m, x86_rex); return true; }    // vmovmskps / pd
     // ---- shifts by an immediate (71 w, 72 d, 73 q and dq)
     if mp == 1 && pp == 1 && (oc == 0x71 || oc == 0x72 || oc == 0x73) {
         i64 g = x86_mdreg & 7;
@@ -3736,6 +3809,16 @@ bool x86_avx_op(i64 oc) {
             if x86_ismem == 1 { x86_wr(x86_ea, 8, o0); x86_wr(x86_ea + 8, 8, o1); } else { r[0] = o0; r[1] = o1; av_put(x86_mdrm, @r[0], false); }
             return true;
         }
+        if oc == 0x40 {                                                                                                     // vdpps: per 128 bit lane, the products chosen by imm[7:4], summed (p0 + p1) + (p2 + p3), put in the lanes chosen by imm[3:0]
+            for ln in 0..(nq / 2) {
+                double ps[4];
+                for k in 0..4 { ps[k] = 0.0; if ((imm >> (4 + k)) & 1) != 0 { ps[k] = (double)((float)((double)x86_f32_of(av_ln(@a[0], 4, ln * 4 + k)) * (double)x86_f32_of(av_ln(@b[0], 4, ln * 4 + k)))); } }
+                float t01 = (float)(ps[0] + ps[1]); float t23 = (float)(ps[2] + ps[3]);
+                float sm = (float)((double)t01 + (double)t23);
+                for k in 0..4 { i64 v = 0; if ((imm >> k) & 1) != 0 { v = x86_bits_of_f32(sm); } av_lp(@r[0], 4, ln * 4 + k, v); }
+            }
+            av_put(dst, @r[0], l256); return true;
+        }
         if oc == 0x06 || oc == 0x46 {                                                                                       // vperm2f128, vperm2i128: each half from one of the four halves, or zero
             for h in 0..2 {
                 i64 sel = (imm >> (4 * h)) & 15; i64 q0 = 0; i64 q1 = 0;
@@ -3754,7 +3837,7 @@ bool x86_avx_op(i64 oc) {
         if oc == 0x4a || oc == 0x4b || oc == 0x4c {                                                                         // vblendvps, vblendvpd, vpblendvb: the mask register is in the high 4 bits of the immediate
             i64 m[4]; av_reg((imm >> 4) & 15, @m[0]);
             i64 w = 4; if oc == 0x4b { w = 8; } if oc == 0x4c { w = 1; }
-            for k in 0..(nq * 8 / w) { i64 v = av_ln(@a[0], w, k); if (av_ln(@m[0], w, k) >> (w * 8 - 1)) == 1 { v = av_ln(@b[0], w, k); } av_lp(@r[0], w, k, v); }
+            for k in 0..(nq * 8 / w) { i64 v = av_ln(@a[0], w, k); if x86_shr(av_ln(@m[0], w, k), w * 8 - 1) == 1 { v = av_ln(@b[0], w, k); } av_lp(@r[0], w, k, v); }
             av_put(dst, @r[0], l256); return true;
         }
         if oc == 0x08 || oc == 0x09 {                                                                                       // vroundps, vroundpd
