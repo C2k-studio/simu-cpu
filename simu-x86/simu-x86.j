@@ -2699,12 +2699,13 @@ bool x86_extra_38(i64 sz) {
         if x86_pfx66 == 1 { if carry { x86_cf = 1; } else { x86_cf = 0; } } else { if carry { x86_of = 1; } else { x86_of = 0; } }
         return true;
     }
+    if x86_pfx66 == 1 && x86_aes_38(op3) { return true; }
     if x86_pfx66 == 1 && x86_sse4_38(op3) { return true; }
     return false;
 }
 bool x86_extra_3a(i64 sz) {
     i64 op3 = x86_fetch8();
-    if x86_pfx66 == 1 { return x86_sse4_3a(op3); }
+    if x86_pfx66 == 1 { if x86_aes_3a(op3) { return true; } return x86_sse4_3a(op3); }
     return false;
 }
 
@@ -2845,7 +2846,7 @@ bool x86_sse4_38(i64 op3) {
     }
     if op3 == 0x2a { x86_modrm(0); if x86_ismem == 0 { return false; } x86_xl[x86_mdreg] = x86_rd(x86_ea, 8); x86_xh[x86_mdreg] = x86_rd(x86_ea + 8, 8); return true; }       // movntdqa
     bool known = (op3 >= 0x38 && op3 <= 0x3f) || op3 == 0x29 || op3 == 0x37 || op3 == 0x2b || op3 == 0x08 || op3 == 0x09 || op3 == 0x0a || op3 == 0x04 || op3 == 0x0b
-        || op3 == 0x23 || op3 == 0x25 || op3 == 0x33 || op3 == 0x35 || op3 == 0x10 || op3 == 0x14 || op3 == 0x15;
+        || op3 == 0x23 || op3 == 0x25 || op3 == 0x33 || op3 == 0x35 || op3 == 0x10 || op3 == 0x14 || op3 == 0x15 || op3 == 0x21 || op3 == 0x22 || op3 == 0x24 || op3 == 0x31 || op3 == 0x32 || op3 == 0x34;
     if !known { return false; }
     x86_modrm(0);
     i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
@@ -2894,6 +2895,12 @@ bool x86_sse4_38(i64 op3) {
         for k in 0..8 { i64 v = (((x86_lns(d0, d1, 2, k) * x86_lns(s0, s1, 2, k)) >> 14) + 1) >> 1; x86_lnput(@r[0], 2, k, v); }
     } else if op3 == 0x23 || op3 == 0x33 {                                // pmovsxwd, pmovzxwd: four words to four dwords
         for k in 0..4 { i64 v = x86_ln(s0, 0, 2, k); if op3 == 0x23 { v = x86_sx(v, 2); } x86_lnput(@r[0], 4, k, v); }
+    } else if op3 == 0x21 || op3 == 0x31 {                                // pmovsxbd, pmovzxbd: four bytes to four dwords
+        for k in 0..4 { i64 v = x86_ln(s0, 0, 1, k); if op3 == 0x21 { v = x86_sx(v, 1); } x86_lnput(@r[0], 4, k, v); }
+    } else if op3 == 0x22 || op3 == 0x32 {                                // pmovsxbq, pmovzxbq: two bytes to two qwords
+        for k in 0..2 { i64 v = x86_ln(s0, 0, 1, k); if op3 == 0x22 { v = x86_sx(v, 1); } x86_lnput(@r[0], 8, k, v); }
+    } else if op3 == 0x24 || op3 == 0x34 {                                // pmovsxwq, pmovzxwq: two words to two qwords
+        for k in 0..2 { i64 v = x86_ln(s0, 0, 2, k); if op3 == 0x24 { v = x86_sx(v, 2); } x86_lnput(@r[0], 8, k, v); }
     } else if op3 == 0x25 || op3 == 0x35 {                                // pmovsxdq, pmovzxdq: two dwords to two qwords
         for k in 0..2 { i64 v = x86_ln(s0, 0, 4, k); if op3 == 0x25 { v = x86_sx(v, 4); } x86_lnput(@r[0], 8, k, v); }
     } else {                                                              // pblendvb (10), blendvps (14), blendvpd (15): the mask is xmm0
@@ -3142,4 +3149,97 @@ bool x86_x87(i64 op) {
         return false;
     }
     return false;
+}
+
+// ---------- AES-NI and PCLMULQDQ (SIM-CPU group 7). The S box is made once from the field GF(2^8) (the inverse and the affine map of FIPS-197), not copied from a table.
+i64 aes_sbox[256]; i64 aes_inv[256]; bool aes_ready;
+i64 aes_gmul(i64 a, i64 b) {
+    i64 p = 0;
+    for k in 0..8 {
+        if (b & 1) != 0 { p = p xor a; }
+        i64 hi = a & 128;
+        a = (a << 1) & 255;
+        if hi != 0 { a = a xor 0x1b; }
+        b = b >> 1;
+    }
+    return p;
+}
+void aes_make() {
+    for x in 0..256 {
+        i64 inv = 0;
+        if x != 0 { i64 y = 1; for k in 0..254 { y = aes_gmul(y, x); } inv = y; }               // x^254 = x^-1
+        i64 b = inv;
+        i64 v = b xor (((b << 1) | (b >> 7)) & 255) xor (((b << 2) | (b >> 6)) & 255) xor (((b << 3) | (b >> 5)) & 255) xor (((b << 4) | (b >> 4)) & 255) xor 0x63;
+        aes_sbox[x] = v & 255;
+        aes_inv[v & 255] = x;
+    }
+    aes_ready = true;
+}
+// the state: 16 bytes, byte i = row i % 4, column i / 4
+void aes_get(i64 lo, i64 hi, i64^ st) { for i in 0..16 { st[i] = x86_ln(lo, hi, 1, i); } }
+void aes_put(i64^ st, i64^ r) { r[0] = 0; r[1] = 0; for i in 0..16 { x86_lnput(r, 1, i, st[i]); } }
+void aes_shift_rows(i64^ st, bool inverse) {
+    i64 t[16];
+    for c in 0..4 { for rw in 0..4 {
+        if inverse { t[4 * ((c + rw) % 4) + rw] = st[4 * c + rw]; } else { t[4 * c + rw] = st[4 * ((c + rw) % 4) + rw]; }
+    } }
+    for i in 0..16 { st[i] = t[i]; }
+}
+void aes_sub(i64^ st, bool inverse) { for i in 0..16 { if inverse { st[i] = aes_inv[st[i]]; } else { st[i] = aes_sbox[st[i]]; } } }
+void aes_mix(i64^ st, bool inverse) {
+    i64 m0 = 2; i64 m1 = 3; i64 m2 = 1; i64 m3 = 1;
+    if inverse { m0 = 14; m1 = 11; m2 = 13; m3 = 9; }
+    for c in 0..4 {
+        i64 a0 = st[4 * c]; i64 a1 = st[4 * c + 1]; i64 a2 = st[4 * c + 2]; i64 a3 = st[4 * c + 3];
+        st[4 * c] = aes_gmul(a0, m0) xor aes_gmul(a1, m1) xor aes_gmul(a2, m2) xor aes_gmul(a3, m3);
+        st[4 * c + 1] = aes_gmul(a0, m3) xor aes_gmul(a1, m0) xor aes_gmul(a2, m1) xor aes_gmul(a3, m2);
+        st[4 * c + 2] = aes_gmul(a0, m2) xor aes_gmul(a1, m3) xor aes_gmul(a2, m0) xor aes_gmul(a3, m1);
+        st[4 * c + 3] = aes_gmul(a0, m1) xor aes_gmul(a1, m2) xor aes_gmul(a2, m3) xor aes_gmul(a3, m0);
+    }
+}
+bool x86_aes_38(i64 op3) {
+    if op3 < 0xdb || op3 > 0xdf { return false; }
+    if !aes_ready { aes_make(); }
+    x86_modrm(0);
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    i64 st[16]; i64 r[2];
+    if op3 == 0xdb {                                                      // aesimc: InvMixColumns of the source
+        aes_get(s0, s1, @st[0]); aes_mix(@st[0], true); aes_put(@st[0], @r[0]);
+    } else {
+        aes_get(x86_xl[x86_mdreg], x86_xh[x86_mdreg], @st[0]);
+        bool inv = op3 == 0xde || op3 == 0xdf;
+        bool last = op3 == 0xdd || op3 == 0xdf;
+        if inv { aes_shift_rows(@st[0], true); aes_sub(@st[0], true); if !last { aes_mix(@st[0], true); } }       // the round key is added after InvMixColumns: aesdec = InvShiftRows, InvSubBytes, InvMixColumns, xor key
+        else { aes_shift_rows(@st[0], false); aes_sub(@st[0], false); if !last { aes_mix(@st[0], false); } }
+        aes_put(@st[0], @r[0]);
+        r[0] = r[0] xor s0; r[1] = r[1] xor s1;
+    }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
+    return true;
+}
+bool x86_aes_3a(i64 op3) {
+    if op3 != 0xdf && op3 != 0x44 { return false; }
+    x86_modrm(1);
+    i64 imm = x86_fetch8();
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    i64 r[2];
+    if op3 == 0xdf {                                                      // aeskeygenassist
+        if !aes_ready { aes_make(); }
+        i64 x1 = x86_ln(s0, s1, 4, 1); i64 x3 = x86_ln(s0, s1, 4, 3);
+        i64 w1 = 0; i64 w3 = 0;
+        for b in 0..4 { w1 = w1 | (aes_sbox[(x1 >> (8 * b)) & 255] << (8 * b)); w3 = w3 | (aes_sbox[(x3 >> (8 * b)) & 255] << (8 * b)); }
+        i64 rot1 = ((w1 >> 8) | (w1 << 24)) & 0xffffffff; i64 rot3 = ((w3 >> 8) | (w3 << 24)) & 0xffffffff;
+        r[0] = w1 | ((rot1 xor imm) << 32);
+        r[1] = w3 | ((rot3 xor imm) << 32);
+    } else {                                                              // pclmulqdq: carry-less 64 x 64 -> 128; imm bit 0 picks the qword of the destination, bit 4 of the source
+        i64 a = x86_xl[x86_mdreg]; if (imm & 1) != 0 { a = x86_xh[x86_mdreg]; }
+        i64 b = s0; if (imm & 16) != 0 { b = s1; }
+        i64 lo = 0; i64 hi = 0;
+        for k in 0..64 {
+            if ((b >> k) & 1) != 0 { lo = lo xor (a << k); if k > 0 { hi = hi xor x86_shr(a, 64 - k); } }
+        }
+        r[0] = lo; r[1] = hi;
+    }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
+    return true;
 }
