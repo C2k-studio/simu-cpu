@@ -24,4 +24,4 @@ T static void run(int i, int j) {
     p4("mpsad0", _mm_mpsadbw_epu8(x, y, 0)); p4("mpsad5", _mm_mpsadbw_epu8(x, y, 5)); p4("mpsad7", _mm_mpsadbw_epu8(x, y, 7)); p4("phmin", _mm_minpos_epu16(w));
     char buf[16]; for (int k = 0; k < 16; k++) buf[k] = (char)0x5a; _mm_maskmoveu_si128(x, y, buf); p4("maskmov", _mm_loadu_si128((__m128i *)buf));
 }
-int main(void) { for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) run(i, j); for (int i = 0; i < 4; i++) { __m128i w = _mm_loadu_si128((const __m128i *)wd[i]); p4("phmin2", _mm_minpos_epu16(w)); } return 0; }
+T int main(void) { for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) run(i, j); for (int i = 0; i < 4; i++) { __m128i w = _mm_loadu_si128((const __m128i *)wd[i]); p4("phmin2", _mm_minpos_epu16(w)); } return 0; }

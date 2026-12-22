@@ -17,9 +17,9 @@ simucli>     0x401000  00 00 00 48 89 c3 b8 02 ...H....
     0x401008  00 00 00 48 89 c3 48 89 ...H..H.
 simucli> not for this kind (/map): an x86-64 program has no fixed map: its memory is flat from 0 up (/mem shows it; the stack is near the top)
 simucli> break point 0x42a5b0
-simucli> [ended with the code 67: 149803 instructions, N ms]
+simucli> [ended with the code 67: 149809 instructions, N ms]
 simucli> loaded /data/data/com.termux/files/home/Jcmp/_out/x86kit/linux/t114_struct_ctor: an x86-64 Linux program, starts at 0x42a5a0
 simucli> no break points
-simucli> [ended with the code 67: 149803 instructions, N ms]
+simucli> [ended with the code 67: 149809 instructions, N ms]
 simucli> not for this kind (/stats): it counts the kinds of instructions of an ARM64 program; /run shows the number of instructions of this kind
 simucli> 

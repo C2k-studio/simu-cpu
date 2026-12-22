@@ -13,5 +13,5 @@ r10 0x0000000000000000  r11 0x0000000000000000
 r12 0x0000000000000000  r13 0x0000000000000000  
 r14 0x0000000000000000  r15 0x0000000000000000  
 rip 0x000000000042f47c   flags C=0 Z=0 S=0 O=0 P=0
-simucli> [ended with the code 67: 151397 instructions, N ms]
+simucli> [ended with the code 67: 151403 instructions, N ms]
 simucli> 
