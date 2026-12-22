@@ -2611,6 +2611,7 @@ i64 x86_bswap_n(i64 v, i64 n) {
 bool x86_extra_op(i64 op, i64 op2, i64 sz) {
     if op2 == 0 {
         if op == 0xc4 || op == 0xc5 { return x86_vex(op); }
+        if op >= 0xd8 && op <= 0xdf { return x86_x87(op); }
         if op == 0x9f { i64 f = (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 2; x86_r[0] = (x86_r[0] & ~0xff00) | (f << 8); return true; }      // lahf
         if op == 0x9e { i64 f = (x86_r[0] >> 8) & 255; x86_cf = f & 1; x86_pf = (f >> 2) & 1; x86_af = (f >> 4) & 1; x86_zf = (f >> 6) & 1; x86_sf = (f >> 7) & 1; return true; }       // sahf
         if op == 0xd7 { i64 b = x86_rd8(x86_r[3] + (x86_r[0] & 255)); x86_r[0] = (x86_r[0] & ~255) | b; return true; }                                                              // xlat
@@ -2948,4 +2949,197 @@ bool x86_sse4_3a(i64 op3) {
     }
     x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
     return true;
+}
+
+// ---------- x87 (SIM-CPU group 3). The eight registers are doubles (53 bit numbers): the results of + - * / sqrt on numbers that a double holds exactly are the same as on a real x87 with 64 bit numbers;
+// a result that needs more than 53 bits, and the series functions (fsin, fyl2x ...), can differ in the last bits (said in the docs). A number of 80 bits in memory (fld / fstp tbyte) is converted.
+double x87_st[8];
+i64 x87_top; i64 x87_valid;                                        // the register that is st(0), and which of the eight are not empty
+i64 x87_c0; i64 x87_c1; i64 x87_c2; i64 x87_c3;                    // the condition codes of the status word
+i64 x87_cw;                                                        // the control word (0x37f after fninit)
+bool x87_inited;
+void x87_init() { x87_top = 0; x87_valid = 0; x87_c0 = 0; x87_c1 = 0; x87_c2 = 0; x87_c3 = 0; x87_cw = 0x37f; x87_inited = true; }
+double x87_get(i64 i) { return x87_st[(x87_top + i) & 7]; }
+void x87_set(i64 i, double v) { x87_st[(x87_top + i) & 7] = v; x87_valid = x87_valid | (1 << ((x87_top + i) & 7)); }
+void x87_push(double v) { x87_top = (x87_top - 1) & 7; x87_st[x87_top] = v; x87_valid = x87_valid | (1 << x87_top); }
+double x87_pop() { double v = x87_st[x87_top]; x87_valid = x87_valid & ~(1 << x87_top); x87_top = (x87_top + 1) & 7; return v; }
+i64 x87_sw() { return (x87_top << 11) | (x87_c0 << 8) | (x87_c1 << 9) | (x87_c2 << 10) | (x87_c3 << 14); }
+void x87_set_sw(i64 w) { x87_top = (w >> 11) & 7; x87_c0 = (w >> 8) & 1; x87_c1 = (w >> 9) & 1; x87_c2 = (w >> 10) & 1; x87_c3 = (w >> 14) & 1; }
+// 80 bit extended <-> double
+double x87_from80(i64 lo, i64 hi) {
+    i64 sign = (hi >> 15) & 1; i64 e = hi & 0x7fff;
+    i64 bits = sign << 63;
+    if e == 0 && lo == 0 { return Math::from_bits(bits); }
+    if e == 0x7fff { bits = bits | (0x7ff << 52); if (lo << 1) != 0 { bits = bits | (1 << 51); } return Math::from_bits(bits); }
+    i64 de = e - 16383 + 1023;
+    if de >= 2047 { return Math::from_bits(bits | (0x7ff << 52)); }
+    if de <= 0 { return Math::from_bits(bits); }
+    i64 frac = x86_shr(lo, 11) & ((1 << 52) - 1);
+    if (lo & 0x400) != 0 && ((lo & 0x3ff) != 0 || (frac & 1) != 0) { frac += 1; if frac == (1 << 52) { frac = 0; de += 1; } }       // round to nearest even
+    return Math::from_bits(bits | (de << 52) | frac);
+}
+void x87_to80(double d, i64^ out) {                                // out[0] = the 64 bit mantissa, out[1] = sign and exponent
+    i64 b = Math::to_bits(d);
+    i64 sign = (b >> 63) & 1; i64 e = (b >> 52) & 0x7ff; i64 frac = b & ((1 << 52) - 1);
+    if e == 0 { out[0] = 0; out[1] = sign << 15; return; }
+    if e == 0x7ff { out[0] = (1 << 63) | (frac << 11); out[1] = (sign << 15) | 0x7fff; if frac == 0 { out[0] = 1 << 63; } return; }
+    out[0] = (1 << 63) | (frac << 11);
+    out[1] = (sign << 15) | (e - 1023 + 16383);
+}
+double x87_intval(i64 v, i64 sz) { return (double)x86_sx(v, sz); }
+i64 x87_to_int(double x, i64 sz, bool trunc) {
+    i64 rc = (x87_cw >> 10) & 3;
+    if trunc { rc = 3; }
+    double r = x86_round_d(x, rc);
+    if r != r { return 1 << (sz * 8 - 1); }
+    if sz == 8 { if r >= 9223372036854775808.0 || r < 0.0 - 9223372036854775808.0 { return 1 << 63; } return (i64)r; }
+    double lim = (double)(1 << (sz * 8 - 1));
+    if r >= lim || r < 0.0 - lim { return 1 << (sz * 8 - 1); }
+    return (i64)r;
+}
+void x87_compare(double a, double b, i64 kind) {                    // kind 0: fcom (C3 C2 C0), 1: fcomi (ZF PF CF)
+    i64 z = 0; i64 p = 0; i64 c = 0;
+    if a != a || b != b { z = 1; p = 1; c = 1; } else if a > b { } else if a < b { c = 1; } else { z = 1; }
+    if kind == 0 { x87_c3 = z; x87_c2 = p; x87_c0 = c; x87_c1 = 0; }
+    else { x86_zf = z; x86_pf = p; x86_cf = c; x86_of = 0; x86_sf = 0; x86_af = 0; }
+}
+double x87_arith(i64 k, double a, double b) {                      // k: 0 add, 1 mul, 4 sub (a - b), 5 subr (b - a), 6 div (a / b), 7 divr (b / a)
+    if k == 0 { return a + b; }
+    if k == 1 { return a * b; }
+    if k == 4 { return a - b; }
+    if k == 5 { return b - a; }
+    if k == 6 { return a / b; }
+    return b / a;
+}
+bool x87_x87_mem_unused() { return false; }
+bool x86_x87(i64 op) {
+    if !x87_inited { x87_init(); }
+    x86_modrm(0);
+    i64 r = x86_mdreg & 7;
+    if x86_ismem == 1 {
+        i64 ea = x86_ea;
+        if op == 0xd8 || op == 0xdc {                              // m32 / m64 float operations
+            double m = 0.0;
+            if op == 0xd8 { m = (double)x86_f32_of(x86_rd(ea, 4)); } else { m = x86_f64_of(x86_rd(ea, 8)); }
+            double a = x87_get(0);
+            if r == 2 || r == 3 { x87_compare(a, m, 0); if r == 3 { x87_pop(); } return true; }
+            x87_set(0, x87_arith(r, a, m));
+            return true;
+        }
+        if op == 0xda || op == 0xde {                              // m32int / m16int operations
+            double m = 0.0;
+            if op == 0xda { m = x87_intval(x86_rd(ea, 4), 4); } else { m = x87_intval(x86_rd(ea, 2), 2); }
+            double a = x87_get(0);
+            if r == 2 || r == 3 { x87_compare(a, m, 0); if r == 3 { x87_pop(); } return true; }
+            x87_set(0, x87_arith(r, a, m));
+            return true;
+        }
+        if op == 0xd9 {
+            if r == 0 { x87_push((double)x86_f32_of(x86_rd(ea, 4))); return true; }
+            if r == 2 || r == 3 { x86_wr(ea, 4, x86_bits_of_f32((float)x87_get(0))); if r == 3 { x87_pop(); } return true; }
+            if r == 5 { x87_cw = x86_rd(ea, 2); return true; }
+            if r == 7 { x86_wr(ea, 2, x87_cw); return true; }
+            if r == 4 || r == 6 { if r == 6 { x86_wr(ea, 2, x87_cw); x86_wr(ea + 4, 2, x87_sw()); } else { x87_cw = x86_rd(ea, 2); x87_set_sw(x86_rd(ea + 4, 2)); } return true; }      // fldenv, fnstenv (the first words)
+            return false;
+        }
+        if op == 0xdb {
+            if r == 0 { x87_push(x87_intval(x86_rd(ea, 4), 4)); return true; }
+            if r == 1 { x86_wr(ea, 4, x87_to_int(x87_pop(), 4, true)); return true; }                       // fisttp
+            if r == 2 || r == 3 { i64 v = x87_to_int(x87_get(0), 4, false); x86_wr(ea, 4, v); if r == 3 { x87_pop(); } return true; }
+            if r == 5 { x87_push(x87_from80(x86_rd(ea, 8), x86_rd(ea + 8, 2))); return true; }
+            if r == 7 { i64 o[2]; x87_to80(x87_get(0), @o[0]); x86_wr(ea, 8, o[0]); x86_wr(ea + 8, 2, o[1]); x87_pop(); return true; }
+            return false;
+        }
+        if op == 0xdd {
+            if r == 0 { x87_push(x86_f64_of(x86_rd(ea, 8))); return true; }
+            if r == 1 { x86_wr(ea, 8, x87_to_int(x87_pop(), 8, true)); return true; }
+            if r == 2 || r == 3 { x86_wr(ea, 8, x86_bits_of_f64(x87_get(0))); if r == 3 { x87_pop(); } return true; }
+            if r == 7 { x86_wr(ea, 2, x87_sw()); return true; }
+            return false;
+        }
+        if op == 0xdf {
+            if r == 0 { x87_push(x87_intval(x86_rd(ea, 2), 2)); return true; }
+            if r == 1 { x86_wr(ea, 2, x87_to_int(x87_pop(), 2, true)); return true; }
+            if r == 2 || r == 3 { i64 v = x87_to_int(x87_get(0), 2, false); x86_wr(ea, 2, v); if r == 3 { x87_pop(); } return true; }
+            if r == 5 { x87_push((double)x86_rd(ea, 8)); return true; }
+            if r == 7 { i64 v = x87_to_int(x87_get(0), 8, false); x86_wr(ea, 8, v); x87_pop(); return true; }
+            return false;
+        }
+        return false;
+    }
+    i64 i = x86_mdrm & 7;
+    i64 modb = (r << 3) | i;                                       // the second byte without the top bits: reg and rm
+    if op == 0xd8 {                                                // st0 = st0 op sti
+        double a = x87_get(0); double b = x87_get(i);
+        if r == 2 || r == 3 { x87_compare(a, b, 0); if r == 3 { x87_pop(); } return true; }
+        x87_set(0, x87_arith(r, a, b)); return true;
+    }
+    if op == 0xdc {                                                // sti = sti op st0 (the sub and div are swapped in the encoding)
+        double a = x87_get(i); double b = x87_get(0);
+        i64 k = r; if r == 4 { k = 5; } else if r == 5 { k = 4; } else if r == 6 { k = 7; } else if r == 7 { k = 6; }
+        if r == 2 || r == 3 { return false; }
+        x87_set(i, x87_arith(k, a, b)); return true;
+    }
+    if op == 0xde {                                                // sti = sti op st0, then pop; de d9 = fcompp
+        if r == 3 && i == 1 { x87_compare(x87_get(0), x87_get(1), 0); x87_pop(); x87_pop(); return true; }
+        if r == 2 || r == 3 { return false; }
+        double a = x87_get(i); double b = x87_get(0);
+        i64 k = r; if r == 4 { k = 5; } else if r == 5 { k = 4; } else if r == 6 { k = 7; } else if r == 7 { k = 6; }
+        x87_set(i, x87_arith(k, a, b)); x87_pop(); return true;
+    }
+    if op == 0xd9 {
+        if r == 0 { x87_push(x87_get(i)); return true; }                                                       // fld st(i)
+        if r == 1 { double t = x87_get(0); x87_set(0, x87_get(i)); x87_set(i, t); return true; }              // fxch
+        if r == 2 && i == 0 { return true; }                                                                   // fnop
+        double a = x87_get(0);
+        if modb == 0x20 { x87_set(0, Math::from_bits(Math::to_bits(a) xor (1 << 63))); return true; }          // fchs (the sign bit: -0 is not 0)
+        if modb == 0x21 { x87_set(0, Math::from_bits(Math::to_bits(a) & ~(1 << 63))); return true; }            // fabs
+        if modb == 0x24 { x87_compare(a, 0.0, 0); return true; }                                               // ftst
+        if modb == 0x28 { x87_push(1.0); return true; }                                                        // fld1
+        if modb == 0x2e { x87_push(0.0); return true; }                                                        // fldz
+        if modb == 0x2b { x87_push(3.141592653589793); return true; }                                          // fldpi
+        if modb == 0x2a { x87_push(1.4426950408889634); return true; }                                         // fldl2e
+        if modb == 0x29 { x87_push(3.321928094887362); return true; }                                          // fldl2t
+        if modb == 0x2c { x87_push(0.3010299956639812); return true; }                                         // fldlg2
+        if modb == 0x2d { x87_push(0.6931471805599453); return true; }                                         // fldln2
+        if modb == 0x3a { x87_set(0, Math::sqrt(a)); return true; }                                            // fsqrt
+        if modb == 0x3c { x87_set(0, x86_round_d(a, (x87_cw >> 10) & 3)); return true; }                      // frndint
+        if modb == 0x3e { x87_set(0, Math::sin(a)); x87_c2 = 0; return true; }                                 // fsin
+        if modb == 0x3f { x87_set(0, Math::cos(a)); x87_c2 = 0; return true; }                                 // fcos
+        if modb == 0x32 { x87_set(0, Math::sin(a) / Math::cos(a)); x87_push(1.0); x87_c2 = 0; return true; }  // fptan
+        if modb == 0x33 { double y = x87_get(1); x87_set(1, Math::atan2(y, a)); x87_pop(); return true; }     // fpatan
+        if modb == 0x30 { x87_set(0, Math::pow(2.0, a) - 1.0); return true; }                                 // f2xm1
+        if modb == 0x31 { double y = x87_get(1); x87_set(1, y * (Math::log(a) / 0.6931471805599453)); x87_pop(); return true; }       // fyl2x
+        if modb == 0x3d { double y = x87_get(1); x87_set(0, a * Math::pow(2.0, (double)(i64)y)); return true; }                      // fscale
+        if modb == 0x38 { double y = x87_get(1); double q = (double)(i64)(a / y); x87_set(0, a - q * y); x87_c2 = 0; return true; }  // fprem (the whole quotient at once)
+        return false;
+    }
+    if op == 0xda {                                                // fcmovb (0) fcmove (1) fcmovbe (2) fcmovu (3); fucompp
+        if r == 5 && i == 1 { x87_compare(x87_get(0), x87_get(1), 0); x87_pop(); x87_pop(); return true; }
+        bool t = false;
+        if r == 0 { t = x86_cf == 1; } else if r == 1 { t = x86_zf == 1; } else if r == 2 { t = x86_cf == 1 || x86_zf == 1; } else if r == 3 { t = x86_pf == 1; } else { return false; }
+        if t { x87_set(0, x87_get(i)); }
+        return true;
+    }
+    if op == 0xdb {                                                // fcmovnb (0) fcmovne (1) fcmovnbe (2) fcmovnu (3); fnclex, fninit; fucomi (5), fcomi (6)
+        if r <= 3 { bool t = false; if r == 0 { t = x86_cf == 0; } else if r == 1 { t = x86_zf == 0; } else if r == 2 { t = x86_cf == 0 && x86_zf == 0; } else { t = x86_pf == 0; } if t { x87_set(0, x87_get(i)); } return true; }
+        if modb == 0x22 { return true; }                                                                       // fnclex
+        if modb == 0x23 { x87_init(); return true; }                                                           // fninit
+        if r == 5 || r == 6 { x87_compare(x87_get(0), x87_get(i), 1); return true; }
+        return false;
+    }
+    if op == 0xdd {
+        if r == 0 { x87_valid = x87_valid & ~(1 << ((x87_top + i) & 7)); return true; }                        // ffree
+        if r == 2 { x87_set(i, x87_get(0)); return true; }                                                     // fst st(i)
+        if r == 3 { x87_set(i, x87_get(0)); x87_pop(); return true; }                                          // fstp st(i)
+        if r == 4 { x87_compare(x87_get(0), x87_get(i), 0); return true; }                                     // fucom
+        if r == 5 { x87_compare(x87_get(0), x87_get(i), 0); x87_pop(); return true; }                          // fucomp
+        return false;
+    }
+    if op == 0xdf {
+        if modb == 0x20 { x86_r[0] = (x86_r[0] & ~0xffff) | x87_sw(); return true; }                           // fnstsw ax
+        if r == 5 || r == 6 { x87_compare(x87_get(0), x87_get(i), 1); x87_pop(); return true; }                // fucomip, fcomip
+        return false;
+    }
+    return false;
 }
