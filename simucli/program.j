@@ -161,7 +161,11 @@ struct PcProgram impl Program {
         i64 lim = number_of(cfg("limit"), @okp);
         i64 t1 = Time::now_ms();
         flush_out();
+        bool rawk = false;
+        if Sys::isatty(0) == 0 { rawk = Term::raw_keys(); pc_tty_keys = 1; }       // (Sys::isatty is 0 for a terminal)      // the keys that are typed while the program runs go to it, one at a time (Ctrl-C still stops it)
         i64 wy = pcp_run(lim);
+        if rawk { Term::raw_off(); }
+        pc_tty_keys = 0;
         i64 ms1 = Time::now_ms() - t1;
         flush_out();
         if wy == 1 { jout << "\n[stopped at the break point 0x" << tohex(pcp_here()) << " after " << pc_n << " instructions]\n"; return false; }

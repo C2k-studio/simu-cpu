@@ -39,6 +39,7 @@ i64 pc_secsize = 512;            // 2048 when the image is a CD (El Torito)
 i64 pc_cd_lba;                   // the first sector of the boot image on the CD (2048 byte sectors)
 i64 pc_boot_drive = 0x80;
 i64 pc_a20;                      // 1: the A20 line is on (addresses above 1 MiB do not wrap)
+i64 pc_tty_keys;                  // 1 while the prompt runs the program on a terminal: a key that is typed is taken at once (INT 16h AH=1 asks the terminal, it does not wait)
 i64 pc_kbc_cmd;                  // the keyboard controller: the last command (D1 = write the output port)
 char pc_keys[4096]; i64 pc_nkeys; i64 pc_kpos;   // the keys waiting (a pipe or a file on the standard input is read at the start)
 i64 pc_n;                        // instructions run
@@ -294,7 +295,7 @@ void pc_bios(i64 n) {
         if ah == 0 || ah == 0x10 {                                   // read a key (waits): AL the character, AH the scan code (only the code of Enter is known)
             i64 k = 0;
             if pc_kpos < pc_nkeys { k = pc_keys[pc_kpos] & 255; pc_kpos += 1; }
-            else {
+            else {                                                    // no key yet: wait for one on the terminal (the prompt makes it raw, a key at a time)
                 i64 got = Sys::read(0, (void^)@pc_ob[0], 1);
                 if got == 1 { k = pc_ob[0] & 255; }
             }
@@ -302,6 +303,7 @@ void pc_bios(i64 n) {
             i64 sc = 0; if k == 13 { sc = 0x1c; } else if k == 27 { sc = 1; } else if k == 8 || k == 127 { sc = 0x0e; k = 8; }
             x86_r[0] = (x86_r[0] & ~0xffff) | (sc << 8) | k;
         } else if ah == 1 || ah == 0x11 {                            // is there a key? ZF = 1: no
+            if pc_kpos >= pc_nkeys && pc_tty_keys == 1 { pc_take_key(); }                 // a key typed at the prompt while the program runs
             if pc_kpos < pc_nkeys {
                 i64 k = pc_keys[pc_kpos] & 255; if k == 10 { k = 13; }
                 i64 sc = 0; if k == 13 { sc = 0x1c; }
@@ -965,6 +967,17 @@ void pc_step64() {
 // load a boot sector (512 bytes, the signature 55 AA) at 0000:7C00 and run it: 0 normal end, 1 a fault, 2 the limit
 // loads a boot sector or a CD (El Torito) into the memory and sets the machine at its first instruction; 0 is good, 1 (with a message) is not.
 // read_keys: the keys that the program reads are taken from the standard input NOW when it is a pipe or a file (the command line); the prompt says false (the keys are the prompt's).
+// one key of the terminal, if there is one now, goes to the end of the list of keys (a poll of 0 ms on the standard input)
+void pc_take_key() {
+    i64 pfd[1];
+    i64 ts[2]; ts[0] = 0; ts[1] = 0;
+    pfd[0] = 1 << 32;                                               // struct pollfd { int fd = 0; short events = POLLIN (1); short revents }
+    i64 r = Sys::ppoll((void^)@pfd, 1, (void^)@ts);                 // a time of 0: look, do not wait
+    if r > 0 && ((pfd[0] >> 48) & 1) != 0 && pc_nkeys < 4096 {
+        i64 got = Sys::read(0, (void^)@pc_ob[0], 1);
+        if got == 1 { pc_keys[pc_nkeys] = pc_ob[0]; pc_nkeys += 1; }
+    }
+}
 i64 pc_is_cd;                     // 1 when the image that was opened is a CD (El Torito), 0 for a boot sector
 
 i64 pc_open(String path, bool read_keys) {
