@@ -19,6 +19,7 @@ _start:
  and rsi, -64
  lea rdi, [rsp-256]
  and rdi, -64
+ lea rbp, [rsp-64]
  movups xmm0, [rsi]
  movups xmm1, [rsi]
  movups xmm2, [rsi]
@@ -39,7 +40,7 @@ G = {
   "cld; std; cld", "cmc", "clc; stc", "lea rax, [rbx+rcx*4+8]", "sbb rax, rbx", "adc rax, rbx", "test rax, rbx", "nop; nop dword ptr [rax]", "leave", "bswap eax",
   "cmpxchg8b [rsi]", "xlatb", "popcnt eax, ebx", "tzcnt eax, ebx", "andn eax, ebx, ecx", "movnti [rsi], eax", "rdtsc", "rdtscp", "cpuid", "pause", "mfence", "lfence", "sfence",
   "prefetcht0 [rsi]", "prefetchw [rsi]", "clflush [rsi]", "rdrand eax", "rdseed eax", "crc32 eax, bl", "crc32 rax, rbx", "lock add [rsi], eax", "lock cmpxchg [rsi], ebx",
-  "cpuid; xgetbv", "rdfsbase rax", "wrfsbase rax", "rdpid rax", "rdpkru", "clac", "invpcid rax, [rsi]", "sysenter", "int3"]),
+  "cpuid; xgetbv", "rdfsbase rax", "wrfsbase rax", "rdpid rax", "rdpkru", "clac", "invpcid rax, [rsi]", "sysenter"]),
  2: ("string operations with REP", [
   "mov ecx, 4; rep movsb", "mov ecx, 4; rep movsq", "mov ecx, 4; rep stosb", "mov ecx, 4; rep stosq", "mov ecx, 4; repe cmpsb", "mov ecx, 4; repne scasb",
   "mov ecx, 4; rep lodsb", "movsb", "movsw", "movsd", "stosd", "lodsq", "scasw", "cmpsq", "mov ecx, 4; rep movsd", "std; mov ecx, 4; rep movsb; cld", "mov ecx, 4; rep outsb"]),

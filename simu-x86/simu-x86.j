@@ -1211,9 +1211,22 @@ i64 x86_shift_op(i64 kind, i64 v, i64 cnt, i64 sz) {
         res = (x86_shr(v, c) | (v << (bits - c))) & m;
         if c == 0 { res = v; }
         x86_cf = 0; if (res & s) != 0 { x86_cf = 1; }
-        x86_of = 0; if cnt == 1 { if (((res & s) != 0) != ((res & (s >> 1)) != 0)) { x86_of = 1; } }
-    } else {
-        x86_fault("rcl and rcr are not implemented");
+        x86_of = 0; if cnt == 1 { if (((res & s) != 0) != ((res & x86_shr(s, 1)) != 0)) { x86_of = 1; } }
+    } else {                                                   // rcl (2), rcr (3): the carry flag is part of the number (bits + 1 bits)
+        i64 n = cnt;
+        if bits < 32 { n = cnt % (bits + 1); }
+        i64 c = x86_cf & 1;
+        res = v;
+        for step in 0..n {
+            if kind == 2 { i64 top = (res >> (bits - 1)) & 1; res = ((res << 1) | c) & m; c = top; }
+            else { i64 low = res & 1; res = (x86_shr(res, 1) | (c << (bits - 1))) & m; c = low; }
+        }
+        x86_cf = c;
+        x86_of = 0;
+        if cnt == 1 {
+            if kind == 2 { if (((res & s) != 0) != (x86_cf == 1)) { x86_of = 1; } }
+            else { if (((res & s) != 0) != ((res & x86_shr(s, 1)) != 0)) { x86_of = 1; } }
+        }
     }
     return res;
 }
@@ -2083,7 +2096,8 @@ void x86_step() {
         else if op2 == 0xa2 {                                   // cpuid: a plain x86_64 with SSE2
             i64 leaf = x86_r[0] & 0xffffffff;
             if leaf == 0 { x86_r[0] = 1; x86_r[3] = 0x756e6547; x86_r[2] = 0x49656e69; x86_r[1] = 0x6c65746e; }
-            else if leaf == 1 { x86_r[0] = 0x000306a9; x86_r[3] = 0; x86_r[1] = 0; x86_r[2] = (1 << 0) | (1 << 8) | (1 << 15) | (1 << 25) | (1 << 26); }
+            else if leaf == 1 { x86_r[0] = 0x000306a9; x86_r[3] = 0; x86_r[1] = x86_cpuid_ecx1(); x86_r[2] = (1 << 0) | (1 << 8) | (1 << 15) | (1 << 25) | (1 << 26); }
+            else if leaf == 7 && (x86_r[1] & 0xffffffff) == 0 { x86_r[0] = 0; x86_r[3] = x86_cpuid_ebx7(); x86_r[1] = 0; x86_r[2] = 0; }
             else { x86_r[0] = 0; x86_r[3] = 0; x86_r[1] = 0; x86_r[2] = 0; }
         }
         else if op2 == 0xaf { x86_modrm(0); i64 a = x86_sx(x86_getr(x86_mdreg, sz, x86_rex), sz); i64 b = x86_sx(x86_rm_read(sz), sz); i64 res = a * b; x86_cf = 0;
@@ -2164,8 +2178,8 @@ void x86_step() {
         }
         else if op2 == 0xae { x86_modrm(0); if x86_ismem == 1 { if (x86_mdreg & 7) == 3 { x86_wr(x86_ea, 4, 0x1f80); } } }       // fences (no operand), ldmxcsr, stmxcsr
         else if op2 == 0xe7 || op2 == 0x2b { x86_modrm(0); x86_wr(x86_ea, 8, x86_xl[x86_mdreg]); x86_wr(x86_ea + 8, 8, x86_xh[x86_mdreg]); }       // non-temporal stores
-        else if op2 == 0x3a { if !x86_op_3a() { x86_unknown(op, op2); } }
-        else if op2 == 0x38 { if !x86_op_38() { x86_unknown(op, op2); } }
+        else if op2 == 0x3a { i64 save3a = x86_pc; if !x86_op_3a() { x86_pc = save3a; if !x86_extra_3a(sz) { x86_unknown(op, op2); } } }
+        else if op2 == 0x38 { i64 save38 = x86_pc; if !x86_op_38() { x86_pc = save38; if !x86_extra_38(sz) { x86_unknown(op, op2); } } }
         else if op2 == 0x31 {                                  // rdtsc: the clock of the host in nanoseconds (it only has to go forward)
             i64 tsv[2];
             Sys::clock_gettime(1, @tsv);
@@ -2183,9 +2197,9 @@ void x86_step() {
         }
         else if x86_sse_op(op2) { }
         else if x86_simd_op(op2) { }
-        else { x86_unknown(op, op2); }
+        else { if !x86_extra_op(op, op2, sz) { x86_unknown(op, op2); } }
     }
-    else { x86_unknown(op, 0); }
+    else { if !x86_extra_op(op, 0, sz) { x86_unknown(op, 0); } }
     if x86_running == 1 { x86_rip = x86_pc; }
 }
 
@@ -2567,3 +2581,122 @@ i64 x86_syscall_traced() {
     jerr << line << " = " << r << "]\n";
     return r;
 }
+
+// ---------- instructions that were missing (SIM-CPU, group 1 without VEX): called only from the "unknown" paths of x86_step, so the usual path has no cost.
+// What CPUID says: only what is there (a flag is added with its instructions)
+i64 x86_cpuid_ecx1() { return (1 << 13) | (1 << 22) | (1 << 23) | (1 << 30); }       // CX16 (cmpxchg16b), MOVBE, POPCNT, RDRAND
+i64 x86_cpuid_ebx7() { return (1 << 18) | (1 << 19); }                                // RDSEED, ADX
+i64 x86_rnd_state;
+i64 x86_rnd_next() {                                                                  // a fixed series (the same in every run: a test can rely on it); xorshift64*
+    if x86_rnd_state == 0 { x86_rnd_state = 0x2545F4914F6CDD1D; }
+    i64 x = x86_rnd_state;
+    x = x xor (x << 13); x = x xor x86_shr(x, 7); x = x xor (x << 17);
+    x86_rnd_state = x;
+    return x;
+}
+i64 x86_crc32c(i64 crc, i64 v, i64 nbytes) {                                          // CRC32C (the polynomial 0x82F63B78, reflected), no inversion: as the instruction does
+    i64 c = crc & 0xffffffff;
+    for b in 0..nbytes {
+        c = c xor (x86_shr(v, b * 8) & 255);
+        for k in 0..8 { if (c & 1) != 0 { c = x86_shr(c, 1) xor 0x82F63B78; } else { c = x86_shr(c, 1); } }
+    }
+    return c & 0xffffffff;
+}
+i64 x86_bswap_n(i64 v, i64 n) {
+    i64 r = 0;
+    for b in 0..n { r = (r << 8) | (x86_shr(v, b * 8) & 255); }
+    return r;
+}
+// op: the first byte, op2: the byte after 0F (0 for a one byte instruction). true when it is one of these
+bool x86_extra_op(i64 op, i64 op2, i64 sz) {
+    if op2 == 0 {
+        if op == 0x9f { i64 f = (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 2; x86_r[0] = (x86_r[0] & ~0xff00) | (f << 8); return true; }      // lahf
+        if op == 0x9e { i64 f = (x86_r[0] >> 8) & 255; x86_cf = f & 1; x86_pf = (f >> 2) & 1; x86_af = (f >> 4) & 1; x86_zf = (f >> 6) & 1; x86_sf = (f >> 7) & 1; return true; }       // sahf
+        if op == 0xd7 { i64 b = x86_rd8(x86_r[3] + (x86_r[0] & 255)); x86_r[0] = (x86_r[0] & ~255) | b; return true; }                                                              // xlat
+        return false;
+    }
+    if op2 == 0xc3 && x86_pfx66 == 0 && x86_pfxf2 == 0 && x86_pfxf3 == 0 {                // movnti [m], r
+        x86_modrm(0);
+        if x86_ismem == 0 { return false; }
+        x86_wr(x86_ea, sz, x86_getr(x86_mdreg, sz, x86_rex));
+        return true;
+    }
+    if op2 == 0xc7 {
+        x86_modrm(0);
+        i64 r = x86_mdreg & 7;
+        if x86_ismem == 1 && r == 1 {                                                      // cmpxchg8b / cmpxchg16b
+            if sz == 8 {
+                i64 lo = x86_rd(x86_ea, 8); i64 hi = x86_rd(x86_ea + 8, 8);
+                if lo == x86_r[0] && hi == x86_r[2] { x86_wr(x86_ea, 8, x86_r[3]); x86_wr(x86_ea + 8, 8, x86_r[1]); x86_zf = 1; }
+                else { x86_r[0] = lo; x86_r[2] = hi; x86_zf = 0; }
+            } else {
+                i64 lo = x86_rd(x86_ea, 4); i64 hi = x86_rd(x86_ea + 4, 4);
+                if lo == (x86_r[0] & 0xffffffff) && hi == (x86_r[2] & 0xffffffff) { x86_wr(x86_ea, 4, x86_r[3]); x86_wr(x86_ea + 4, 4, x86_r[1]); x86_zf = 1; }
+                else { x86_r[0] = lo; x86_r[2] = hi; x86_zf = 0; }
+            }
+            return true;
+        }
+        if x86_ismem == 0 && (r == 6 || r == 7) && x86_pfxf3 == 0 {                        // rdrand (6), rdseed (7): a value and CF = 1
+            i64 v = x86_rnd_next();
+            x86_setr(x86_mdrm, sz, v, x86_rex);
+            x86_cf = 1; x86_of = 0; x86_sf = 0; x86_zf = 0; x86_af = 0; x86_pf = 0;
+            return true;
+        }
+        if x86_ismem == 0 && r == 7 && x86_pfxf3 == 1 { x86_setr(x86_mdrm, 8, Sys::getpid(), 0); return true; }          // rdpid (the number of the process stands for the processor id)
+        return false;
+    }
+    if op2 == 0x01 {                                                                      // 0F 01 F9 = rdtscp (rdtsc, and ecx = 0)
+        x86_modrm(0);
+        if x86_ismem == 0 && x86_mdmod == 3 && (x86_mdreg & 7) == 7 && (x86_mdrm & 7) == 1 {
+            i64 tsv[2];
+            Sys::clock_gettime(1, @tsv);
+            i64 tick = tsv[0] * 1000000000 + tsv[1];
+            x86_r[0] = tick & 0xffffffff; x86_r[2] = x86_shr(tick, 32) & 0xffffffff; x86_r[1] = 0;
+            return true;
+        }
+        return false;
+    }
+    if op2 == 0x0d { x86_modrm(0); return x86_ismem == 1; }                                // prefetch, prefetchw: nothing to do
+    return false;
+}
+// 0F 38 xx that are not in x86_op_38: movbe (F0, F1), crc32 (F2 F0, F2 F1), adcx (66 F6), adox (F3 F6)
+bool x86_extra_38(i64 sz) {
+    i64 op3 = x86_fetch8();
+    if (op3 == 0xf0 || op3 == 0xf1) && x86_pfxf2 == 1 {                                   // crc32 r32/r64, r/m8 (F0) or r/m16/32/64 (F1)
+        x86_modrm(0);
+        i64 n = 1;
+        if op3 == 0xf1 { n = sz; }
+        i64 src = x86_rm_read(n);
+        i64 dsz = 4; if x86_rexw == 1 { dsz = 8; }
+        i64 d = x86_crc32c(x86_getr(x86_mdreg, 4, x86_rex), src, n);
+        x86_setr(x86_mdreg, dsz, d, x86_rex);
+        return true;
+    }
+    if (op3 == 0xf0 || op3 == 0xf1) && x86_pfxf2 == 0 {                                   // movbe: load (F0) or store (F1), the bytes turned round
+        x86_modrm(0);
+        if x86_ismem == 0 { return false; }
+        if op3 == 0xf0 { x86_setr(x86_mdreg, sz, x86_bswap_n(x86_rd(x86_ea, sz), sz), x86_rex); }
+        else { x86_wr(x86_ea, sz, x86_bswap_n(x86_getr(x86_mdreg, sz, x86_rex), sz)); }
+        return true;
+    }
+    if op3 == 0xf6 && (x86_pfx66 == 1 || x86_pfxf3 == 1) {                                // adcx (66): dst += src + CF, only CF changes; adox (F3): the same with OF
+        x86_modrm(0);
+        i64 a = x86_getr(x86_mdreg, sz, x86_rex);
+        i64 b = x86_rm_read(sz);
+        i64 cinp = 0;
+        if x86_pfx66 == 1 { cinp = x86_cf; } else { cinp = x86_of; }
+        i64 m = x86_mask_of(sz);
+        i64 sum = (a + b + cinp) & m;
+        bool carry = false;
+        if sz == 8 {
+            i64 s1 = a + b;
+            carry = x86_ult(s1, a);
+            if cinp == 1 { i64 s2 = s1 + 1; if x86_ult(s2, s1) { carry = true; } }
+        } else { carry = ((a & m) + (b & m) + cinp) > m; }
+        x86_setr(x86_mdreg, sz, sum, x86_rex);
+        if x86_pfx66 == 1 { if carry { x86_cf = 1; } else { x86_cf = 0; } } else { if carry { x86_of = 1; } else { x86_of = 0; } }
+        return true;
+    }
+    return false;
+}
+bool x86_extra_3a(i64 sz) { return false; }
