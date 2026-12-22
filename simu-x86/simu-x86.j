@@ -2698,9 +2698,14 @@ bool x86_extra_38(i64 sz) {
         if x86_pfx66 == 1 { if carry { x86_cf = 1; } else { x86_cf = 0; } } else { if carry { x86_of = 1; } else { x86_of = 0; } }
         return true;
     }
+    if x86_pfx66 == 1 && x86_sse4_38(op3) { return true; }
     return false;
 }
-bool x86_extra_3a(i64 sz) { return false; }
+bool x86_extra_3a(i64 sz) {
+    i64 op3 = x86_fetch8();
+    if x86_pfx66 == 1 { return x86_sse4_3a(op3); }
+    return false;
+}
 
 // ---------- the VEX prefix (C4 / C5) and the BMI1 / BMI2 instructions on it (SIM-CPU group 1). The vector instructions on VEX (AVX, AVX2, FMA) come in their own step.
 // the fields of the prefix, set by x86_vex_fields: map (1 = 0F, 2 = 0F 38, 3 = 0F 3A), W, L, vvvv (the register number, already turned round), pp (0 none, 1 = 66, 2 = F3, 3 = F2)
@@ -2809,4 +2814,138 @@ bool x86_vex(i64 op) {
         x86_setr(x86_mdreg, sz, res, x86_rex); return true;
     }
     return false;
+}
+
+// ---------- SSE4.1 / SSE4.2 / SSSE3 rest (SIM-CPU group 4): the 128 bit register is a pair (x86_xl, x86_xh); a lane is taken and put by width
+i64 x86_ln(i64 lo, i64 hi, i64 w, i64 k) {                               // lane k of w bytes, unsigned
+    i64 per = 8 / w;
+    i64 src = lo; i64 kk = k;
+    if k >= per { src = hi; kk = k - per; }
+    i64 v = x86_shr(src, kk * w * 8);
+    if w < 8 { v = v & ((1 << (w * 8)) - 1); }
+    return v;
+}
+i64 x86_lns(i64 lo, i64 hi, i64 w, i64 k) { return x86_sx(x86_ln(lo, hi, w, k), w); }   // signed
+void x86_lnput(i64^ r, i64 w, i64 k, i64 v) {
+    i64 per = 8 / w;
+    i64 idx = 0; i64 kk = k;
+    if k >= per { idx = 1; kk = k - per; }
+    i64 sh = kk * w * 8;
+    if w < 8 { i64 mk = ((1 << (w * 8)) - 1) << sh; r[idx] = (r[idx] & ~mk) | ((v << sh) & mk); } else { r[idx] = v; }
+}
+bool x86_sse4_38(i64 op3) {
+    if op3 == 0x17 {                                                     // ptest
+        x86_modrm(0);
+        i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi(); i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+        x86_zf = 0; if ((d0 & s0) | (d1 & s1)) == 0 { x86_zf = 1; }
+        x86_cf = 0; if (((~d0) & s0) | ((~d1) & s1)) == 0 { x86_cf = 1; }
+        x86_of = 0; x86_sf = 0; x86_af = 0; x86_pf = 0;
+        return true;
+    }
+    if op3 == 0x2a { x86_modrm(0); if x86_ismem == 0 { return false; } x86_xl[x86_mdreg] = x86_rd(x86_ea, 8); x86_xh[x86_mdreg] = x86_rd(x86_ea + 8, 8); return true; }       // movntdqa
+    bool known = (op3 >= 0x38 && op3 <= 0x3f) || op3 == 0x29 || op3 == 0x37 || op3 == 0x2b || op3 == 0x08 || op3 == 0x09 || op3 == 0x0a || op3 == 0x04 || op3 == 0x0b
+        || op3 == 0x23 || op3 == 0x25 || op3 == 0x33 || op3 == 0x35 || op3 == 0x10 || op3 == 0x14 || op3 == 0x15;
+    if !known { return false; }
+    x86_modrm(0);
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+    i64 r[2]; r[0] = 0; r[1] = 0;
+    if op3 >= 0x38 && op3 <= 0x3f {                                      // pmin / pmax: 38 pminsb, 39 pminsd, 3a pminuw, 3b pminud, 3c pmaxsb, 3d pmaxsd, 3e pmaxuw, 3f pmaxud
+        i64 w = 1; bool sg = true;
+        i64 q = op3 & 3;
+        if q == 1 { w = 4; } else if q == 2 { w = 2; sg = false; } else if q == 3 { w = 4; sg = false; }
+        bool isMax = op3 >= 0x3c;
+        for k in 0..(16 / w) {
+            i64 a = 0; i64 b = 0;
+            if sg { a = x86_lns(d0, d1, w, k); b = x86_lns(s0, s1, w, k); } else { a = x86_ln(d0, d1, w, k); b = x86_ln(s0, s1, w, k); }
+            i64 v = a;
+            if isMax { if b > a { v = b; } } else { if b < a { v = b; } }
+            x86_lnput(@r[0], w, k, v);
+        }
+    } else if op3 == 0x29 || op3 == 0x37 {                                // pcmpeqq, pcmpgtq (signed)
+        for k in 0..2 {
+            i64 a = x86_lns(d0, d1, 8, k); i64 b = x86_lns(s0, s1, 8, k);
+            bool t = false;
+            if op3 == 0x29 { t = a == b; } else { t = a > b; }
+            if t { x86_lnput(@r[0], 8, k, 0 - 1); }
+        }
+    } else if op3 == 0x2b {                                               // packusdw: the dwords of the destination then of the source, signed, to unsigned 16 bit with saturation
+        for k in 0..8 {
+            i64 v = 0;
+            if k < 4 { v = x86_lns(d0, d1, 4, k); } else { v = x86_lns(s0, s1, 4, k - 4); }
+            if v < 0 { v = 0; } if v > 65535 { v = 65535; }
+            x86_lnput(@r[0], 2, k, v);
+        }
+    } else if op3 == 0x08 || op3 == 0x09 || op3 == 0x0a {                 // psignb, psignw, psignd
+        i64 w = 1; if op3 == 0x09 { w = 2; } if op3 == 0x0a { w = 4; }
+        for k in 0..(16 / w) {
+            i64 a = x86_lns(d0, d1, w, k); i64 b = x86_lns(s0, s1, w, k);
+            i64 v = a; if b < 0 { v = 0 - a; } else if b == 0 { v = 0; }
+            x86_lnput(@r[0], w, k, v);
+        }
+    } else if op3 == 0x04 {                                               // pmaddubsw: unsigned bytes of the destination times signed bytes of the source, pairs added, saturated to 16 bit
+        for k in 0..8 {
+            i64 v = x86_ln(d0, d1, 1, 2 * k) * x86_lns(s0, s1, 1, 2 * k) + x86_ln(d0, d1, 1, 2 * k + 1) * x86_lns(s0, s1, 1, 2 * k + 1);
+            if v > 32767 { v = 32767; } if v < 0 - 32768 { v = 0 - 32768; }
+            x86_lnput(@r[0], 2, k, v);
+        }
+    } else if op3 == 0x0b {                                               // pmulhrsw: ((a * b >> 14) + 1) >> 1
+        for k in 0..8 { i64 v = (((x86_lns(d0, d1, 2, k) * x86_lns(s0, s1, 2, k)) >> 14) + 1) >> 1; x86_lnput(@r[0], 2, k, v); }
+    } else if op3 == 0x23 || op3 == 0x33 {                                // pmovsxwd, pmovzxwd: four words to four dwords
+        for k in 0..4 { i64 v = x86_ln(s0, 0, 2, k); if op3 == 0x23 { v = x86_sx(v, 2); } x86_lnput(@r[0], 4, k, v); }
+    } else if op3 == 0x25 || op3 == 0x35 {                                // pmovsxdq, pmovzxdq: two dwords to two qwords
+        for k in 0..2 { i64 v = x86_ln(s0, 0, 4, k); if op3 == 0x25 { v = x86_sx(v, 4); } x86_lnput(@r[0], 8, k, v); }
+    } else {                                                              // pblendvb (10), blendvps (14), blendvpd (15): the mask is xmm0
+        i64 m0 = x86_xl[0]; i64 m1 = x86_xh[0];
+        i64 w = 1; if op3 == 0x14 { w = 4; } if op3 == 0x15 { w = 8; }
+        for k in 0..(16 / w) {
+            i64 top = (x86_ln(m0, m1, w, k) >> (w * 8 - 1)) & 1;
+            i64 v = 0;
+            if top == 1 { v = x86_ln(s0, s1, w, k); } else { v = x86_ln(d0, d1, w, k); }
+            x86_lnput(@r[0], w, k, v);
+        }
+    }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
+    return true;
+}
+bool x86_sse4_3a(i64 op3) {
+    bool known = op3 == 0x0f || op3 == 0x0e || op3 == 0x08 || op3 == 0x09 || op3 == 0x14 || op3 == 0x16 || op3 == 0x17 || op3 == 0x20 || op3 == 0x22 || op3 == 0x21;
+    if !known { return false; }
+    x86_modrm(1);
+    i64 imm = x86_fetch8();
+    i64 s0 = 0; i64 s1 = 0;
+    if op3 <= 0x0f { s0 = x86_xm_lo(8); s1 = x86_xm_hi(); }
+    i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+    i64 r[2]; r[0] = d0; r[1] = d1;
+    if op3 == 0x0f {                                                      // palignr: (destination : source) shifted right by imm bytes, the low 16 bytes
+        for k in 0..16 {
+            i64 j = k + imm;
+            i64 v = 0;
+            if j < 16 { v = x86_ln(s0, s1, 1, j); } else if j < 32 { v = x86_ln(d0, d1, 1, j - 16); }
+            x86_lnput(@r[0], 1, k, v);
+        }
+    } else if op3 == 0x0e {                                               // pblendw: the words with a bit of imm come from the source
+        for k in 0..8 { if ((imm >> k) & 1) != 0 { x86_lnput(@r[0], 2, k, x86_ln(s0, s1, 2, k)); } }
+    } else if op3 == 0x08 || op3 == 0x09 {                                // roundps, roundpd
+        if op3 == 0x08 { for k in 0..4 { double y = x86_round_d((double)x86_f32_of(x86_ln(s0, s1, 4, k)), imm); x86_lnput(@r[0], 4, k, x86_bits_of_f32((float)y)); } }
+        else { for k in 0..2 { double y = x86_round_d(x86_f64_of(x86_ln(s0, s1, 8, k)), imm); x86_lnput(@r[0], 8, k, x86_bits_of_f64(y)); } }
+    } else if op3 == 0x14 || op3 == 0x16 || op3 == 0x17 {                 // pextrb, pextrd / pextrq, extractps: from the xmm register (reg field) to r/m
+        i64 w = 1; if op3 == 0x16 { w = 4; if x86_rexw == 1 { w = 8; } } if op3 == 0x17 { w = 4; }
+        i64 per = 16 / w;
+        i64 v = x86_ln(d0, d1, w, imm & (per - 1));
+        if x86_ismem == 1 { x86_wr(x86_ea, w, v); } else { x86_setr(x86_mdrm, 4, v, x86_rex); if w == 8 { x86_setr(x86_mdrm, 8, v, x86_rex); } }
+        return true;
+    } else if op3 == 0x21 {                                               // insertps: imm bits 7:6 pick the source dword (a register: 0..3; memory: always the one dword), bits 5:4 the place, bits 3:0 zero the dwords
+        i64 sd = 0;
+        if x86_ismem == 1 { sd = x86_rd(x86_ea, 4); } else { sd = x86_ln(x86_xl[x86_mdrm], x86_xh[x86_mdrm], 4, (imm >> 6) & 3); }
+        x86_lnput(@r[0], 4, (imm >> 4) & 3, sd);
+        for k in 0..4 { if ((imm >> k) & 1) != 0 { x86_lnput(@r[0], 4, k, 0); } }
+    } else {                                                              // pinsrb (20), pinsrd / pinsrq (22): a general register or memory into a lane
+        i64 w = 1; if op3 == 0x22 { w = 4; if x86_rexw == 1 { w = 8; } }
+        i64 v = 0;
+        if x86_ismem == 1 { v = x86_rd(x86_ea, w); } else { v = x86_getr(x86_mdrm, 8, x86_rex); }
+        x86_lnput(@r[0], w, imm & (16 / w - 1), v);
+    }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
+    return true;
 }
