@@ -28,6 +28,8 @@ i64 sm_fv;
 i64 sm_done;
 i64 sm_exit_code;
 i64 sm_icount;
+i64 sm_fpcr;                                       // FPCR and FPSR of a user program (kept, not used by the arithmetic)
+i64 sm_fpsr;
 i64 sm_tpidr;                                      // the thread register (msr / mrs)
 i64^ sm_VL;                                        // v0 .. v31: the low and the high 64 bits
 i64^ sm_VH;
@@ -1677,11 +1679,23 @@ void sm_do_branch_misc(i64 w) {
     if (w & 0xFFFFF000) == 0xD5033000 { return; }       // dmb, dsb, isb, clrex
     if (w & 0xFFF00000) == 0xD5100000 && sm_sysmode { sm_sysreg_write((w >> 5) & 0xFFFF, sm_getx(w & 31, 1)); return; }
     if (w & 0xFFF00000) == 0xD5300000 && sm_sysmode { sm_setx(w & 31, sm_sysreg_read((w >> 5) & 0xFFFF), 1); return; }
-    if (w & 0xFFF00000) == 0xD5100000 { sm_tpidr = sm_getx(w & 31, 1); return; }      // msr: the thread register is kept, the others are ignored
-    if (w & 0xFFF00000) == 0xD5300000 {                 // mrs: the thread register, a counter (the number of instructions), the others 0
-        i64 crn = (w >> 12) & 15;
-        i64 v = 0;
-        if crn == 13 { v = sm_tpidr; } else if crn == 14 { v = sm_icount; }
+    if (w & 0xFFF00000) == 0xD5100000 {                 // msr (a user program): nzcv, fpcr, fpsr, tpidr_el0; the others are ignored
+        i64 key = (w >> 5) & 0xFFFF; i64 v = sm_getx(w & 31, 1);
+        if key == 0xDA10 { sm_fn = (v >> 31) & 1; sm_fz = (v >> 30) & 1; sm_fc = (v >> 29) & 1; sm_fv = (v >> 28) & 1; }
+        else if key == 0xDA20 { sm_fpcr = v & 0xFFFFFFFF; } else if key == 0xDA21 { sm_fpsr = v & 0xFFFFFFFF; } else if key == 0xDE82 { sm_tpidr = v; }
+        return;
+    }
+    if (w & 0xFFF00000) == 0xD5300000 {                 // mrs (a user program)
+        i64 key = (w >> 5) & 0xFFFF; i64 v = 0;
+        if key == 0xDA10 { v = (sm_fn << 31) | (sm_fz << 30) | (sm_fc << 29) | (sm_fv << 28); }
+        else if key == 0xDA20 { v = sm_fpcr; } else if key == 0xDA21 { v = sm_fpsr; }
+        else if key == 0xDE82 || key == 0xDE83 { v = sm_tpidr; }                            // tpidr_el0 (and tpidrro_el0: the same value)
+        else if key == 0xDF02 { v = sm_icount; }                                           // cntvct_el0: one tick for each instruction
+        else if key == 0xDF00 { v = 1000000000; }                                          // cntfrq_el0: 1 GHz, so the counter reads as nanoseconds
+        else if key == 0xD807 { v = 0x10; }                                                // dczid_el0: dc zva is not allowed (bit 4)
+        else if key == 0xD801 { v = 0x84448004; }                                          // ctr_el0: 64 byte lines, the usual value
+        else if key == 0xC030 { v = 0x211120; }                                            // id_aa64isar0_el1: AES + PMULL, SHA1, SHA2, CRC32, atomics (LSE): what the core has
+        else if key == 0xC020 { v = 0x11; }                                                // id_aa64pfr0_el1: EL0 and EL1 in AArch64, AdvSIMD and FP present
         sm_setx(w & 31, v, 1);
         return;
     }
