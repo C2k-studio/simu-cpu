@@ -2585,7 +2585,7 @@ i64 x86_syscall_traced() {
 // ---------- instructions that were missing (SIM-CPU, group 1 without VEX): called only from the "unknown" paths of x86_step, so the usual path has no cost.
 // What CPUID says: only what is there (a flag is added with its instructions)
 i64 x86_cpuid_ecx1() { return (1 << 13) | (1 << 22) | (1 << 23) | (1 << 30); }       // CX16 (cmpxchg16b), MOVBE, POPCNT, RDRAND
-i64 x86_cpuid_ebx7() { return (1 << 18) | (1 << 19); }                                // RDSEED, ADX
+i64 x86_cpuid_ebx7() { return (1 << 3) | (1 << 8) | (1 << 18) | (1 << 19); }                 // BMI1, BMI2, RDSEED, ADX
 i64 x86_rnd_state;
 i64 x86_rnd_next() {                                                                  // a fixed series (the same in every run: a test can rely on it); xorshift64*
     if x86_rnd_state == 0 { x86_rnd_state = 0x2545F4914F6CDD1D; }
