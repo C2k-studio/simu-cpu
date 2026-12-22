@@ -2263,6 +2263,7 @@ bool sm_do_vec2(i64 w) {
     i64 rd = w & 31; i64 rn = (w >> 5) & 31; i64 rm = (w >> 16) & 31;
     i64 q = (w >> 30) & 1; i64 u = (w >> 29) & 1; i64 size = (w >> 22) & 3;
     sm_vlo = 0; sm_vhi = 0;
+    if (w & 0xFFFF0C00) == 0x4E280800 { return sm_do_aes(w); }
     if (w & 0x9F3E0C00) == 0x0E200800 {                                      // two-register misc
         i64 opc = (w >> 12) & 31; i64 b = 8 << size; i64 n = (64 << q) / b;
         if opc == 18 && u == 0 {                                              // xtn, xtn2
@@ -2363,6 +2364,51 @@ bool sm_do_vec2(i64 w) {
         }
     }
     return false;
+}
+
+// ---------------------------------------------------------------- the AES instructions of ARM64: aese, aesd, aesmc, aesimc (the state: byte i = row i % 4, column i / 4)
+i64 sm_aes_sbox[256]; i64 sm_aes_inv[256]; bool sm_aes_ready;
+i64 sm_aes_gmul(i64 a, i64 b) {
+    i64 p = 0;
+    for k in 0..8 { if (b & 1) != 0 { p = p xor a; } i64 hi = a & 128; a = (a << 1) & 255; if hi != 0 { a = a xor 0x1b; } b = b >> 1; }
+    return p;
+}
+void sm_aes_make() {                                                         // the S-box from its definition: the inverse in GF(2^8) (x^254) and the affine map
+    for x in 0..256 {
+        i64 inv = 0;
+        if x != 0 { i64 y = 1; for k in 0..254 { y = sm_aes_gmul(y, x); } inv = y; }
+        i64 b = inv;
+        i64 v = b xor (((b << 1) | (b >> 7)) & 255) xor (((b << 2) | (b >> 6)) & 255) xor (((b << 3) | (b >> 5)) & 255) xor (((b << 4) | (b >> 4)) & 255) xor 0x63;
+        sm_aes_sbox[x] = v & 255; sm_aes_inv[v & 255] = x;
+    }
+    sm_aes_ready = true;
+}
+bool sm_do_aes(i64 w) {
+    i64 rd = w & 31; i64 rn = (w >> 5) & 31;
+    i64 op = (w >> 12) & 15;                                                 // 4 aese, 5 aesd, 6 aesmc, 7 aesimc
+    if op < 4 || op > 7 { return false; }
+    if !sm_aes_ready { sm_aes_make(); }
+    i64 st[16]; i64 t[16];
+    for i in 0..16 { if op <= 5 { st[i] = sm_lane(rd, i, 8) xor sm_lane(rn, i, 8); } else { st[i] = sm_lane(rn, i, 8); } }
+    if op == 4 || op == 5 {
+        for c in 0..4 { for rw in 0..4 { if op == 5 { t[4 * ((c + rw) % 4) + rw] = st[4 * c + rw]; } else { t[4 * c + rw] = st[4 * ((c + rw) % 4) + rw]; } } }
+        for i in 0..16 { if op == 5 { st[i] = sm_aes_inv[t[i]]; } else { st[i] = sm_aes_sbox[t[i]]; } }
+    } else {
+        i64 m0 = 2; i64 m1 = 3; i64 m2 = 1; i64 m3 = 1;
+        if op == 7 { m0 = 14; m1 = 11; m2 = 13; m3 = 9; }
+        for c in 0..4 {
+            i64 a0 = st[4 * c]; i64 a1 = st[4 * c + 1]; i64 a2 = st[4 * c + 2]; i64 a3 = st[4 * c + 3];
+            t[4 * c] = sm_aes_gmul(a0, m0) xor sm_aes_gmul(a1, m1) xor sm_aes_gmul(a2, m2) xor sm_aes_gmul(a3, m3);
+            t[4 * c + 1] = sm_aes_gmul(a0, m3) xor sm_aes_gmul(a1, m0) xor sm_aes_gmul(a2, m1) xor sm_aes_gmul(a3, m2);
+            t[4 * c + 2] = sm_aes_gmul(a0, m2) xor sm_aes_gmul(a1, m3) xor sm_aes_gmul(a2, m0) xor sm_aes_gmul(a3, m1);
+            t[4 * c + 3] = sm_aes_gmul(a0, m1) xor sm_aes_gmul(a1, m2) xor sm_aes_gmul(a2, m3) xor sm_aes_gmul(a3, m0);
+        }
+        for i in 0..16 { st[i] = t[i]; }
+    }
+    sm_vlo = 0; sm_vhi = 0;
+    for i in 0..16 { sm_put(i, 8, st[i]); }
+    sm_vdone(rd, 1);
+    return true;
 }
 
 void sm_step() {
