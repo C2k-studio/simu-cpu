@@ -2610,6 +2610,7 @@ i64 x86_bswap_n(i64 v, i64 n) {
 // op: the first byte, op2: the byte after 0F (0 for a one byte instruction). true when it is one of these
 bool x86_extra_op(i64 op, i64 op2, i64 sz) {
     if op2 == 0 {
+        if op == 0xc4 || op == 0xc5 { return x86_vex(op); }
         if op == 0x9f { i64 f = (x86_cf) | (x86_pf << 2) | (x86_af << 4) | (x86_zf << 6) | (x86_sf << 7) | 2; x86_r[0] = (x86_r[0] & ~0xff00) | (f << 8); return true; }      // lahf
         if op == 0x9e { i64 f = (x86_r[0] >> 8) & 255; x86_cf = f & 1; x86_pf = (f >> 2) & 1; x86_af = (f >> 4) & 1; x86_zf = (f >> 6) & 1; x86_sf = (f >> 7) & 1; return true; }       // sahf
         if op == 0xd7 { i64 b = x86_rd8(x86_r[3] + (x86_r[0] & 255)); x86_r[0] = (x86_r[0] & ~255) | b; return true; }                                                              // xlat
@@ -2700,3 +2701,112 @@ bool x86_extra_38(i64 sz) {
     return false;
 }
 bool x86_extra_3a(i64 sz) { return false; }
+
+// ---------- the VEX prefix (C4 / C5) and the BMI1 / BMI2 instructions on it (SIM-CPU group 1). The vector instructions on VEX (AVX, AVX2, FMA) come in their own step.
+// the fields of the prefix, set by x86_vex_fields: map (1 = 0F, 2 = 0F 38, 3 = 0F 3A), W, L, vvvv (the register number, already turned round), pp (0 none, 1 = 66, 2 = F3, 3 = F2)
+i64 x86_vx_map; i64 x86_vx_w; i64 x86_vx_l; i64 x86_vx_v; i64 x86_vx_pp;
+void x86_vex_fields(i64 op) {
+    i64 b1 = x86_fetch8();
+    x86_rexr = ((b1 >> 7) & 1) xor 1;
+    if op == 0xc5 {
+        x86_rexx = 0; x86_rexb = 0; x86_vx_map = 1; x86_vx_w = 0;
+        x86_vx_v = ((b1 >> 3) & 15) xor 15; x86_vx_l = (b1 >> 2) & 1; x86_vx_pp = b1 & 3;
+    } else {
+        x86_rexx = ((b1 >> 6) & 1) xor 1; x86_rexb = ((b1 >> 5) & 1) xor 1; x86_vx_map = b1 & 31;
+        i64 b2 = x86_fetch8();
+        x86_vx_w = (b2 >> 7) & 1; x86_vx_v = ((b2 >> 3) & 15) xor 15; x86_vx_l = (b2 >> 2) & 1; x86_vx_pp = b2 & 3;
+    }
+    x86_rexw = x86_vx_w;
+    x86_rex = 1;                                                       // a byte register is never ah / ch / dh / bh under a prefix like REX
+}
+// result flags of the BMI instructions: ZF and SF from the result, CF as given, OF 0, AF and PF cleared
+void x86_bmi_flags(i64 res, i64 sz, i64 cf) {
+    i64 m = x86_mask_of(sz);
+    res = res & m;
+    x86_zf = 0; if res == 0 { x86_zf = 1; }
+    x86_sf = 0; if (res & x86_sign_of(sz)) != 0 { x86_sf = 1; }
+    x86_cf = cf; x86_of = 0; x86_af = 0; x86_pf = 0;
+}
+bool x86_vex(i64 op) {
+    x86_vex_fields(op);
+    i64 oc = x86_fetch8();
+    i64 sz = 4; if x86_vx_w == 1 { sz = 8; }
+    i64 m = x86_mask_of(sz);
+    i64 bits = sz * 8;
+    i64 vv = x86_r[x86_vx_v] & m;                                      // the register of the prefix (BMI instructions use general registers)
+    if x86_vx_map == 2 {
+        x86_modrm(0);
+        i64 rm = x86_rm_read(sz);
+        i64 g = x86_mdreg & 7;
+        if oc == 0xf2 && x86_vx_pp == 0 {                              // andn: dst = ~vvvv & r/m
+            i64 res = (~vv) & rm & m;
+            x86_setr(x86_mdreg, sz, res, x86_rex); x86_bmi_flags(res, sz, 0); return true;
+        }
+        if oc == 0xf3 && x86_vx_pp == 0 && (g == 1 || g == 2 || g == 3) {                       // blsr (1), blsmsk (2), blsi (3): the result goes to vvvv
+            i64 src = rm & m;
+            i64 res = 0;
+            i64 cf = 0;
+            if g == 1 { res = src & (src - 1); if src == 0 { cf = 1; } }
+            else if g == 2 { res = src xor (src - 1); if src == 0 { cf = 1; } }
+            else { res = src & (0 - src); if src != 0 { cf = 1; } }
+            res = res & m;
+            x86_setr(x86_vx_v, sz, res, x86_rex); x86_bmi_flags(res, sz, cf);
+            if g == 2 { x86_zf = 0; }                                  // blsmsk: ZF is 0
+            return true;
+        }
+        if oc == 0xf5 && x86_vx_pp == 0 {                              // bzhi: the bits from the index up are cleared
+            i64 idx = x86_r[x86_vx_v] & 255;
+            i64 src = rm & m;
+            i64 res = src;
+            i64 cf = 0;
+            if idx < bits { res = src & ((1 << idx) - 1); } else { cf = 1; }
+            x86_setr(x86_mdreg, sz, res, x86_rex); x86_bmi_flags(res, sz, cf); return true;
+        }
+        if oc == 0xf5 && (x86_vx_pp == 2 || x86_vx_pp == 3) {          // pext (F3): the bits of vvvv that the mask r/m selects, packed low; pdep (F2): the low bits of vvvv spread to the places of the mask
+            i64 res = 0;
+            i64 k = 0;
+            for b in 0..bits {
+                if ((rm >> b) & 1) != 0 {
+                    if x86_vx_pp == 2 { if ((vv >> b) & 1) != 0 { res = res | (1 << k); } }
+                    else { if ((vv >> k) & 1) != 0 { res = res | (1 << b); } }
+                    k += 1;
+                }
+            }
+            x86_setr(x86_mdreg, sz, res & m, x86_rex); return true;
+        }
+        if oc == 0xf6 && x86_vx_pp == 3 {                              // mulx: edx/rdx * r/m, the high half to the register of modrm, the low half to vvvv; no flags
+            i64 a = x86_r[2] & m;
+            i64 lo = 0; i64 hi = 0;
+            if sz == 8 { lo = a * rm; hi = x86_mulhi_u(a, rm); }
+            else { i64 pr = (a & 0xffffffff) * (rm & 0xffffffff); lo = pr & 0xffffffff; hi = x86_shr(pr, 32) & 0xffffffff; }
+            x86_setr(x86_vx_v, sz, lo, x86_rex); x86_setr(x86_mdreg, sz, hi, x86_rex); return true;
+        }
+        if oc == 0xf7 {
+            if x86_vx_pp == 0 {                                        // bextr: start = vvvv[7:0], length = vvvv[15:8]
+                i64 st = x86_r[x86_vx_v] & 255; i64 ln = (x86_r[x86_vx_v] >> 8) & 255;
+                i64 src = rm & m;
+                i64 res = 0;
+                if st < bits { res = x86_shr(src, st); if ln < bits { res = res & ((1 << ln) - 1); } }
+                res = res & m;
+                x86_setr(x86_mdreg, sz, res, x86_rex); x86_bmi_flags(res, sz, 0); return true;
+            }
+            i64 cnt = x86_r[x86_vx_v] & (bits - 1);                    // shlx (66), sarx (F3), shrx (F2): no flags; the count is vvvv
+            i64 res = 0;
+            if x86_vx_pp == 1 { res = (rm << cnt) & m; }
+            else if x86_vx_pp == 3 { res = x86_shr(rm & m, cnt) & m; }
+            else { res = (x86_sx(rm, sz) >> cnt) & m; }
+            x86_setr(x86_mdreg, sz, res, x86_rex); return true;
+        }
+        return false;
+    }
+    if x86_vx_map == 3 && oc == 0xf0 && x86_vx_pp == 3 {              // rorx r, r/m, imm8: no flags
+        x86_modrm(1);
+        i64 imm = x86_fetch8();
+        i64 src = x86_rm_read(sz) & m;
+        i64 c = imm & (bits - 1);
+        i64 res = src;
+        if c != 0 { res = (x86_shr(src, c) | (src << (bits - c))) & m; }
+        x86_setr(x86_mdreg, sz, res, x86_rex); return true;
+    }
+    return false;
+}
