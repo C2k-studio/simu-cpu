@@ -553,6 +553,7 @@ i64 x86_cli(String cmd, String[] a, i64 at) {
         if opt == "--count" { counting = true; }
         else if opt == "--time" { show_time = true; }
         else if opt == "--no-env" { with_env = false; }
+        else if opt == "--trace-syscalls" { x86_tsys_set(1); }          // one line on stderr for each system call of a Linux program (name, six arguments, result)
         else if opt == "--root" && at + 1 < a.len {
             at += 1;
             x86_root = real_path(a[at] + "");
@@ -561,7 +562,7 @@ i64 x86_cli(String cmd, String[] a, i64 at) {
             if !Dir::exists(x86_root + "") { jerr << "simucli: --root: " << x86_root << " is not a folder\n"; return 2; }
         }
         else if opt == "--limit" && at + 1 < a.len { at += 1; limit = a[at].to_int(); if limit < 1 { jerr << "simucli: --limit N needs a number from 1\n"; return 2; } }
-        else { return wrong_word("simucli run", opt + "", "flag", "--ram --limit --regs --stats --boot --count --time --no-env --root", "simucli help run"); }
+        else { return wrong_word("simucli run", opt + "", "flag", "--ram --limit --regs --stats --boot --count --time --no-env --root --trace-syscalls", "simucli help run"); }
         at += 1;
     }
     if at >= a.len { jerr << "simucli: which program? (simucli help)\n"; return 2; }
@@ -1188,7 +1189,7 @@ void help() {
     jout << "  --regs        registers at the end\n";
     jout << "  --stats       a report at the end\n";
     jout << "  --boot        the empty machine\n";
-    jout << "  x86-64: --count --time --no-env\n";
+    jout << "  x86-64: --count --time --no-env --trace-syscalls\n";
     jout << "  --root DIR    DIR is / for it\n";
     jout << "  login NAME    shell of a distro/dir\n";
     jout << "  distro help   add, list, remove\n\n";
@@ -1352,6 +1353,7 @@ i64 cli_help(String topic) {
         jout << "  --regs       registers at the end\n";
         jout << "  --stats      a report at the end\n";
         jout << "  --boot       the empty machine\n";
+        jout << "  --trace-syscalls   x86-64 Linux: one line on stderr for each system call (name, arguments, result)\n";
         jout << "\n";
         jout << "X86-64 FLAGS\n";
         jout << "  --count      count instructions\n";

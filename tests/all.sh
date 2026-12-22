@@ -21,6 +21,7 @@ for t in "mk_boot1.py boot1.bin 'Hello, PC'" "mk_boot2.py boot2.img OK" "mk_boot
     python3 tests/$1 _out/all/$2 && [ "$("$S" pc _out/all/$2 2>&1)" = "$3" ]; res $? "PC image $2 prints $3"
 done
 python3 -I tests/pty_pc_key_test.py "$S" > _out/all/pckey.log 2>&1; res $? "a key typed at the prompt reaches a PC program (tests/pty_pc_key_test.py, SM-6)"
+sh tests/trace_syscalls_test.sh "$S" > _out/all/tsys.log 2>&1; res $? "simucli run --trace-syscalls writes the system calls (tests/trace_syscalls_test.sh, SM-5)"
 # the graphics programs t24x (a clock or a random number in the picture) are not compared: their output changes from run to run
 # the programs of the kit through simucli: Linux x86-64 (the user mode core) and Windows (the Windows layer)
 if [ -d "$KIT/linux" ]; then

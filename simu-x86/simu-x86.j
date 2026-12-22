@@ -817,6 +817,10 @@ i64 x86_sys_munmap(i64 addr, i64 length) {
 }
 
 i64 x86_do_syscall() {
+    if x86_tsys_on() { return x86_syscall_traced(); }
+    return x86_do_syscall_real();
+}
+i64 x86_do_syscall_real() {
     i64 nr = x86_r[0];
     i64 a1 = x86_r[7]; i64 a2 = x86_r[6]; i64 a3 = x86_r[2]; i64 a4 = x86_r[10];
     if nr == 24 { if xt_n > 1 { x86_thr_switch_out(0); } return 0; }                              // sched_yield: the next thread; with one thread nothing else runs
@@ -2545,3 +2549,21 @@ void x86_wr_slow(i64 a, i64 sz, i64 v) {
     for i in 0..sz { x86_gm[a + i] = (char)(v & 255); v = v >> 8; }
 }
 
+// ---------- --trace-syscalls (simucli run --trace-syscalls PROG): one line on stderr for each system call of a Linux program: its name, the first six arguments, the result
+i64 x86_tsys;
+void x86_tsys_set(i64 v) { x86_tsys = v; }
+bool x86_tsys_on() { return x86_tsys == 1; }
+String x86_sysname(i64 n) {
+    String t = "0 read 1 write 2 open 3 close 4 stat 5 fstat 6 lstat 7 poll 8 lseek 9 mmap 10 mprotect 11 munmap 12 brk 13 rt_sigaction 14 rt_sigprocmask 15 rt_sigreturn 16 ioctl 17 pread64 18 pwrite64 19 readv 20 writev 21 access 22 pipe 23 select 24 sched_yield 25 mremap 28 madvise 32 dup 33 dup2 35 nanosleep 39 getpid 41 socket 42 connect 43 accept 44 sendto 45 recvfrom 48 shutdown 49 bind 50 listen 53 socketpair 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 62 kill 63 uname 72 fcntl 78 getdents 79 getcwd 80 chdir 82 rename 83 mkdir 84 rmdir 87 unlink 89 readlink 96 gettimeofday 97 getrlimit 102 getuid 104 getgid 110 getppid 158 arch_prctl 186 gettid 200 tkill 201 time 202 futex 217 getdents64 218 set_tid_address 228 clock_gettime 230 clock_nanosleep 231 exit_group 234 tgkill 257 openat 262 newfstatat 263 unlinkat 269 faccessat 271 ppoll 288 accept4 293 pipe2 302 prlimit64 318 getrandom";
+    String[] w = t.split(" ");
+    String key = stg(n);
+    for i in 0..w.len / 2 { if w[i * 2] == key { return w[i * 2 + 1] + ""; } }
+    return "syscall_" + key;
+}
+i64 x86_syscall_traced() {
+    i64 nr = x86_r[0];
+    String line = "[" + x86_sysname(nr) + "(" + stg(x86_r[7]) + ", " + stg(x86_r[6]) + ", " + stg(x86_r[2]) + ", " + stg(x86_r[10]) + ", " + stg(x86_r[8]) + ", " + stg(x86_r[9]) + ")";
+    i64 r = x86_do_syscall_real();
+    jerr << line << " = " << r << "]\n";
+    return r;
+}
