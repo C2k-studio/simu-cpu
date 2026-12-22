@@ -2243,6 +2243,114 @@ bool sm_do_vec(i64 w) {
     return false;
 }
 
+// ---------------------------------------------------------------- more NEON: two-register misc (rev, cls, clz, not, rbit, abs, neg, xtn), permutes (zip, uzp, trn, ext), shifts by an immediate (shl, sshr, ushr, ssra, usra, sli, sri, shrn, sshll, ushll)
+i64 sm_clz_bits(i64 x, i64 b) { i64 n = 0; for k in 0..b { if ((x >> (b - 1 - k)) & 1) == 1 { return n; } n += 1; } return n; }
+bool sm_do_vec2(i64 w) {
+    i64 rd = w & 31; i64 rn = (w >> 5) & 31; i64 rm = (w >> 16) & 31;
+    i64 q = (w >> 30) & 1; i64 u = (w >> 29) & 1; i64 size = (w >> 22) & 3;
+    sm_vlo = 0; sm_vhi = 0;
+    if (w & 0x9F3E0C00) == 0x0E200800 {                                      // two-register misc
+        i64 opc = (w >> 12) & 31; i64 b = 8 << size; i64 n = (64 << q) / b;
+        if opc == 18 && u == 0 {                                              // xtn, xtn2
+            if q == 1 { sm_vlo = sm_VL[rd]; sm_vhi = sm_VH[rd]; }
+            i64 h = 64 / b; i64 sb = b * 2; if sb > 64 { return false; }
+            for i in 0..h { sm_put(i + q * h, b, sm_lane(rn, i, sb)); }
+            sm_vdone(rd, 1); if q == 0 { sm_VH[rd] = 0; }
+            return true;
+        }
+        if (opc == 0 && u == 0) || (opc == 0 && u == 1) || (opc == 1 && u == 0) {       // rev64, rev32, rev16
+            i64 cont = 64; if opc == 0 && u == 1 { cont = 32; } if opc == 1 { cont = 16; }
+            if b >= cont { return false; }
+            i64 per = cont / b;
+            for i in 0..n { i64 g = i / per; i64 k = i % per; sm_put(i, b, sm_lane(rn, g * per + per - 1 - k, b)); }
+            sm_vdone(rd, q); return true;
+        }
+        if opc == 4 || opc == 11 || (opc == 5 && u == 1) {
+            if opc == 5 && size == 1 { for i in 0..(8 << q) { i64 x = sm_lane(rn, i, 8); i64 r = 0; for k in 0..8 { if ((x >> k) & 1) == 1 { r = r | (1 << (7 - k)); } } sm_put(i, 8, r); } sm_vdone(rd, q); return true; }
+            if opc == 5 && size != 0 { return false; }
+            for i in 0..n {
+                i64 x = sm_lane(rn, i, b); i64 r = 0;
+                if opc == 4 && u == 1 { r = sm_clz_bits(x, b); }
+                else if opc == 4 { i64 sgn = (x >> (b - 1)) & 1; i64 y = x; if sgn == 1 { y = (~x) & sm_ones(b); } r = sm_clz_bits(y, b) - 1; }
+                else if opc == 5 { r = ~x; }
+                else if u == 0 { i64 sx = sm_sx(x, b); r = sx; if sx < 0 { r = 0 - sx; } }
+                else { r = 0 - x; }
+                sm_put(i, b, r);
+            }
+            sm_vdone(rd, q); return true;
+        }
+        return false;
+    }
+    if (w & 0xFFE08400) == 0x6E000400 {                                       // ins Vd.T[i], Vn.T[j]
+        i64 imm5 = (w >> 16) & 31; i64 bits = 8; i64 sh = 1;
+        if (imm5 & 1) == 0 { bits = 16; sh = 2; if (imm5 & 2) == 0 { bits = 32; sh = 3; if (imm5 & 4) == 0 { bits = 64; sh = 4; } } }
+        i64 j = ((w >> 11) & 15) >> (sh - 1);
+        sm_vlo = sm_VL[rd]; sm_vhi = sm_VH[rd];
+        sm_put(imm5 >> sh, bits, sm_lane(rn, j, bits));
+        sm_vdone(rd, 1); return true;
+    }
+    if (w & 0xBFE0FC00) == 0x0E000400 {                                       // dup Vd.T, Vn.T[i]
+        i64 imm5 = (w >> 16) & 31; i64 bits = 8; i64 sh = 1;
+        if (imm5 & 1) == 0 { bits = 16; sh = 2; if (imm5 & 2) == 0 { bits = 32; sh = 3; if (imm5 & 4) == 0 { bits = 64; sh = 4; } } }
+        i64 v = sm_lane(rn, imm5 >> sh, bits);
+        for i in 0..((64 << q) / bits) { sm_put(i, bits, v); }
+        sm_vdone(rd, q); return true;
+    }
+    if (w & 0xBF208C00) == 0x0E000800 {                                       // uzp1 trn1 zip1 uzp2 trn2 zip2
+        i64 opc = (w >> 12) & 7; i64 b = 8 << size; i64 n = (64 << q) / b;
+        if opc == 0 || opc == 4 { return false; }
+        for i in 0..n {
+            i64 r = 0; i64 half = n / 2;
+            if opc == 1 || opc == 5 { i64 o = 0; if opc == 5 { o = 1; } if i < half { r = sm_lane(rn, 2 * i + o, b); } else { r = sm_lane(rm, 2 * (i - half) + o, b); } }
+            else if opc == 2 || opc == 6 { i64 o = 0; if opc == 6 { o = 1; } i64 pr = i & (0 - 2); if (i & 1) == 0 { r = sm_lane(rn, pr + o, b); } else { r = sm_lane(rm, pr + o, b); } }
+            else { i64 o = 0; if opc == 7 { o = half; } if (i & 1) == 0 { r = sm_lane(rn, o + i / 2, b); } else { r = sm_lane(rm, o + i / 2, b); } }
+            sm_put(i, b, r);
+        }
+        sm_vdone(rd, q); return true;
+    }
+    if (w & 0xBFE08400) == 0x2E000000 {                                       // ext
+        i64 pos = (w >> 11) & 15; i64 n = 8 << q;
+        for i in 0..n { i64 j = i + pos; i64 r = 0; if j < n { r = sm_lane(rn, j, 8); } else { r = sm_lane(rm, j - n, 8); } sm_put(i, 8, r); }
+        sm_vdone(rd, q); return true;
+    }
+    if (w & 0x9F800400) == 0x0F000400 && ((w >> 19) & 15) != 0 {              // shifts by an immediate
+        i64 immh = (w >> 19) & 15; i64 imm = (w >> 16) & 127 | (immh << 3);
+        i64 immhb = ((w >> 16) & 127);
+        i64 b = 8; if (immh & 8) != 0 { b = 64; } else if (immh & 4) != 0 { b = 32; } else if (immh & 2) != 0 { b = 16; }
+        i64 opc = (w >> 11) & 31; i64 n = (64 << q) / b;
+        i64 rsh = 2 * b - immhb; i64 lsh = immhb - b;
+        if opc == 0 || opc == 2 {                                               // sshr / ushr, ssra / usra
+            for i in 0..n { i64 x = sm_lane(rn, i, b); i64 r = 0;
+                if u == 1 { if rsh >= 64 { r = 0; } else { r = sm_lsr(x, rsh); } } else { i64 sx = sm_sx(x, b); if rsh >= 64 { rsh = 63; } r = sx >> rsh; }
+                if opc == 2 { r = r + sm_lane(rd, i, b); }
+                sm_put(i, b, r); }
+            sm_vdone(rd, q); return true;
+        }
+        if opc == 10 {                                                          // shl (u = 0) and sli (u = 1 and opc 10)
+            for i in 0..n { i64 x = sm_lane(rn, i, b); i64 r = x << lsh; if u == 1 { i64 mk = sm_ones(b) & (sm_ones(b) << lsh); r = (sm_lane(rd, i, b) & ((~mk) & sm_ones(b))) | (r & mk); } sm_put(i, b, r); }
+            sm_vdone(rd, q); return true;
+        }
+        if opc == 8 && u == 1 {                                                 // sri
+            for i in 0..n { i64 x = sm_lane(rn, i, b); i64 r = 0; i64 mk = 0; if rsh < 64 { r = sm_lsr(x, rsh); mk = sm_lsr(sm_ones(b), rsh); } r = (sm_lane(rd, i, b) & ((~mk) & sm_ones(b))) | (r & mk); sm_put(i, b, r); }
+            sm_vdone(rd, q); return true;
+        }
+        if opc == 16 && u == 0 {                                                // shrn, shrn2 (the source lanes are twice as wide)
+            i64 sb = b * 2; i64 h = 64 / b; if sb > 64 { return false; }
+            if q == 1 { sm_vlo = sm_VL[rd]; sm_vhi = sm_VH[rd]; }
+            for i in 0..h { i64 x = sm_lane(rn, i, sb); sm_put(i + q * h, b, sm_lsr(x, rsh)); }
+            sm_vdone(rd, 1); if q == 0 { sm_VH[rd] = 0; }
+            return true;
+        }
+        if opc == 20 {                                                          // sshll / ushll (sxtl / uxtl when the shift is 0), the "2" forms take the upper source half
+            i64 db = b * 2; if db > 64 { return false; }
+            i64 h = 128 / db;
+            for i in 0..h { i64 x = sm_lane(rn, i + q * h, b); i64 v = x; if u == 0 { v = sm_sx(x, b); } sm_put(i, db, v << lsh); }
+            sm_vdone(rd, 1); return true;
+        }
+    }
+    return false;
+}
+
 void sm_step() {
     if sm_sysmode { if sm_check_irq() { sm_pc = sm_next_pc; } }
     i64 w = 0;
@@ -2268,7 +2376,7 @@ void sm_step() {
     else if (op0 & 5) == 4 { sm_do_loadstore(w); }         // x1x0: loads and stores
     else if (op0 & 7) == 5 { sm_do_dp_register(w); }       // x101: data processing, register
     else if (w & 0x7E000000) == 0x1E000000 { sm_do_fp(w); }                  // scalar floating point
-    else if !sm_do_vec(w) { sm_bad(w, "vector instruction"); }
+    else if !sm_do_vec(w) { if !sm_do_vec2(w) { sm_bad(w, "vector instruction"); } }
     if sm_aborted { sm_aborted = false; }                       // a failed access: next_pc is the vector (the instruction is tried again after eret)
     if sm_s86_broke { return; }                              // pc stays on the instruction that failed
     sm_pc = sm_next_pc;
