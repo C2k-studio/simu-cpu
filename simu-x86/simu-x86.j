@@ -2584,8 +2584,8 @@ i64 x86_syscall_traced() {
 
 // ---------- instructions that were missing (SIM-CPU, group 1 without VEX): called only from the "unknown" paths of x86_step, so the usual path has no cost.
 // What CPUID says: only what is there (a flag is added with its instructions)
-i64 x86_cpuid_ecx1() { return (1 << 13) | (1 << 22) | (1 << 23) | (1 << 30); }       // CX16 (cmpxchg16b), MOVBE, POPCNT, RDRAND
-i64 x86_cpuid_ebx7() { return (1 << 3) | (1 << 8) | (1 << 18) | (1 << 19); }                 // BMI1, BMI2, RDSEED, ADX
+i64 x86_cpuid_ecx1() { return (1 << 1) | (1 << 13) | (1 << 22) | (1 << 23) | (1 << 25) | (1 << 30); }       // PCLMULQDQ, CX16 (cmpxchg16b), MOVBE, POPCNT, AES, RDRAND
+i64 x86_cpuid_ebx7() { return (1 << 3) | (1 << 8) | (1 << 18) | (1 << 19) | (1 << 29); }      // BMI1, BMI2, RDSEED, ADX, SHA
 i64 x86_rnd_state;
 i64 x86_rnd_next() {                                                                  // a fixed series (the same in every run: a test can rely on it); xorshift64*
     if x86_rnd_state == 0 { x86_rnd_state = 0x2545F4914F6CDD1D; }
@@ -2699,12 +2699,14 @@ bool x86_extra_38(i64 sz) {
         if x86_pfx66 == 1 { if carry { x86_cf = 1; } else { x86_cf = 0; } } else { if carry { x86_of = 1; } else { x86_of = 0; } }
         return true;
     }
+    if x86_pfx66 == 0 && x86_pfxf2 == 0 && x86_pfxf3 == 0 && x86_sha_38(op3) { return true; }
     if x86_pfx66 == 1 && x86_aes_38(op3) { return true; }
     if x86_pfx66 == 1 && x86_sse4_38(op3) { return true; }
     return false;
 }
 bool x86_extra_3a(i64 sz) {
     i64 op3 = x86_fetch8();
+    if x86_pfx66 == 0 && op3 == 0xcc { return x86_sha1rnds4(); }
     if x86_pfx66 == 1 { if x86_aes_3a(op3) { return true; } return x86_sse4_3a(op3); }
     return false;
 }
@@ -3240,6 +3242,90 @@ bool x86_aes_3a(i64 op3) {
         }
         r[0] = lo; r[1] = hi;
     }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
+    return true;
+}
+
+// ---------- SHA extensions (SIM-CPU group 7). The registers are read as in the Intel manual: SHA-1 words from the high dword down, SHA-256 as ABEF / CDGH.
+i64 sha_rol(i64 v, i64 n) { v = v & 0xffffffff; return ((v << n) | x86_shr(v, 32 - n)) & 0xffffffff; }
+i64 sha_ror(i64 v, i64 n) { v = v & 0xffffffff; return (x86_shr(v, n) | (v << (32 - n))) & 0xffffffff; }
+i64 sha_dw(i64 lo, i64 hi, i64 k) { return x86_ln(lo, hi, 4, k); }                  // dword k from the bottom
+bool x86_sha_38(i64 op3) {
+    if op3 < 0xc8 || op3 > 0xcd { return false; }
+    x86_modrm(0);
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+    i64 r[2]; r[0] = d0; r[1] = d1;
+    if op3 == 0xc8 {                                                      // sha1nexte: the high dword of the destination turned by 30 is added to the high dword of the source
+        i64 e = sha_rol(sha_dw(d0, d1, 3), 30);
+        r[0] = s0; r[1] = (s1 & 0xffffffff) | ((((sha_dw(s0, s1, 3) + e) & 0xffffffff)) << 32);
+    } else if op3 == 0xc9 {                                               // sha1msg1
+        i64 w0 = sha_dw(d0, d1, 3); i64 w1 = sha_dw(d0, d1, 2); i64 w2 = sha_dw(d0, d1, 1); i64 w3 = sha_dw(d0, d1, 0);
+        i64 w4 = sha_dw(s0, s1, 3); i64 w5 = sha_dw(s0, s1, 2);
+        r[0] = 0; r[1] = 0;
+        x86_lnput(@r[0], 4, 3, w2 xor w0); x86_lnput(@r[0], 4, 2, w3 xor w1); x86_lnput(@r[0], 4, 1, w4 xor w2); x86_lnput(@r[0], 4, 0, w5 xor w3);
+    } else if op3 == 0xca {                                               // sha1msg2
+        i64 w13 = sha_dw(s0, s1, 2); i64 w14 = sha_dw(s0, s1, 1); i64 w15 = sha_dw(s0, s1, 0);
+        i64 w16 = sha_rol(sha_dw(d0, d1, 3) xor w13, 1); i64 w17 = sha_rol(sha_dw(d0, d1, 2) xor w14, 1);
+        i64 w18 = sha_rol(sha_dw(d0, d1, 1) xor w15, 1); i64 w19 = sha_rol(sha_dw(d0, d1, 0) xor w16, 1);
+        r[0] = 0; r[1] = 0;
+        x86_lnput(@r[0], 4, 3, w16); x86_lnput(@r[0], 4, 2, w17); x86_lnput(@r[0], 4, 1, w18); x86_lnput(@r[0], 4, 0, w19);
+    } else if op3 == 0xcb {                                               // sha256rnds2: two rounds; the destination is CDGH, the source ABEF, xmm0 holds W + K of the two rounds
+        i64 a = sha_dw(s0, s1, 3); i64 b = sha_dw(s0, s1, 2); i64 c = sha_dw(d0, d1, 3); i64 d = sha_dw(d0, d1, 2);
+        i64 e = sha_dw(s0, s1, 1); i64 f = sha_dw(s0, s1, 0); i64 g = sha_dw(d0, d1, 1); i64 h = sha_dw(d0, d1, 0);
+        for k in 0..2 {
+            i64 wk = sha_dw(x86_xl[0], x86_xh[0], k);
+            i64 ch = (e & f) xor ((~e) & g) & 0xffffffff;
+            ch = ((e & f) xor ((~e) & g)) & 0xffffffff;
+            i64 maj = ((a & b) xor (a & c) xor (b & c)) & 0xffffffff;
+            i64 s0v = sha_ror(a, 2) xor sha_ror(a, 13) xor sha_ror(a, 22);
+            i64 s1v = sha_ror(e, 6) xor sha_ror(e, 11) xor sha_ror(e, 25);
+            i64 t1 = (h + s1v + ch + wk) & 0xffffffff;
+            i64 na = (t1 + s0v + maj) & 0xffffffff;
+            i64 ne = (d + t1) & 0xffffffff;
+            h = g; g = f; f = e; e = ne; d = c; c = b; b = a; a = na;
+        }
+        r[0] = 0; r[1] = 0;
+        x86_lnput(@r[0], 4, 3, a); x86_lnput(@r[0], 4, 2, b); x86_lnput(@r[0], 4, 1, e); x86_lnput(@r[0], 4, 0, f);
+    } else if op3 == 0xcc {                                               // sha256msg1
+        i64 w0 = sha_dw(d0, d1, 0); i64 w1 = sha_dw(d0, d1, 1); i64 w2 = sha_dw(d0, d1, 2); i64 w3 = sha_dw(d0, d1, 3); i64 w4 = sha_dw(s0, s1, 0);
+        r[0] = 0; r[1] = 0;
+        x86_lnput(@r[0], 4, 0, (w0 + (sha_ror(w1, 7) xor sha_ror(w1, 18) xor x86_shr(w1, 3))) & 0xffffffff);
+        x86_lnput(@r[0], 4, 1, (w1 + (sha_ror(w2, 7) xor sha_ror(w2, 18) xor x86_shr(w2, 3))) & 0xffffffff);
+        x86_lnput(@r[0], 4, 2, (w2 + (sha_ror(w3, 7) xor sha_ror(w3, 18) xor x86_shr(w3, 3))) & 0xffffffff);
+        x86_lnput(@r[0], 4, 3, (w3 + (sha_ror(w4, 7) xor sha_ror(w4, 18) xor x86_shr(w4, 3))) & 0xffffffff);
+    } else {                                                              // sha256msg2
+        i64 w14 = sha_dw(s0, s1, 2); i64 w15 = sha_dw(s0, s1, 3);
+        i64 w16 = (sha_dw(d0, d1, 0) + (sha_ror(w14, 17) xor sha_ror(w14, 19) xor x86_shr(w14, 10))) & 0xffffffff;
+        i64 w17 = (sha_dw(d0, d1, 1) + (sha_ror(w15, 17) xor sha_ror(w15, 19) xor x86_shr(w15, 10))) & 0xffffffff;
+        i64 w18 = (sha_dw(d0, d1, 2) + (sha_ror(w16, 17) xor sha_ror(w16, 19) xor x86_shr(w16, 10))) & 0xffffffff;
+        i64 w19 = (sha_dw(d0, d1, 3) + (sha_ror(w17, 17) xor sha_ror(w17, 19) xor x86_shr(w17, 10))) & 0xffffffff;
+        r[0] = 0; r[1] = 0;
+        x86_lnput(@r[0], 4, 0, w16); x86_lnput(@r[0], 4, 1, w17); x86_lnput(@r[0], 4, 2, w18); x86_lnput(@r[0], 4, 3, w19);
+    }
+    x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
+    return true;
+}
+bool x86_sha1rnds4() {                                                    // sha1rnds4 xmm1, xmm2/m128, imm8: four rounds; the source holds W + E (E only in the first dword)
+    x86_modrm(1);
+    i64 imm = x86_fetch8() & 3;
+    i64 s0 = x86_xm_lo(8); i64 s1 = x86_xm_hi();
+    i64 d0 = x86_xl[x86_mdreg]; i64 d1 = x86_xh[x86_mdreg];
+    i64 a = sha_dw(d0, d1, 3); i64 b = sha_dw(d0, d1, 2); i64 c = sha_dw(d0, d1, 1); i64 d = sha_dw(d0, d1, 0);
+    i64 e = 0;
+    i64 kc = 0x5A827999;
+    if imm == 1 { kc = 0x6ED9EBA1; } else if imm == 2 { kc = 0x8F1BBCDC; } else if imm == 3 { kc = 0xCA62C1D6; }
+    for k in 0..4 {
+        i64 w = sha_dw(s0, s1, 3 - k);
+        i64 f = 0;
+        if imm == 0 { f = ((b & c) | ((~b) & d)) & 0xffffffff; }
+        else if imm == 2 { f = ((b & c) | (b & d) | (c & d)) & 0xffffffff; }
+        else { f = (b xor c xor d) & 0xffffffff; }
+        i64 t = (f + sha_rol(a, 5) + e + w + kc) & 0xffffffff;
+        e = d; d = c; c = sha_rol(b, 30); b = a; a = t;
+    }
+    i64 r[2]; r[0] = 0; r[1] = 0;
+    x86_lnput(@r[0], 4, 3, a); x86_lnput(@r[0], 4, 2, b); x86_lnput(@r[0], 4, 1, c); x86_lnput(@r[0], 4, 0, d);
     x86_xl[x86_mdreg] = r[0]; x86_xh[x86_mdreg] = r[1];
     return true;
 }
