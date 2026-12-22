@@ -415,7 +415,9 @@ windows t164_fnptr
 windows t167_dyn_array
 windows t174_char_after_float
 windows t175_threads
+windows t176_threads2
 windows t177_thread_uncaught
+windows t178_multithread
 windows t181_generic
 windows t182_generic_nested
 windows t184_generic_stack
@@ -443,6 +445,7 @@ windows t221_enum_owning
 windows t222_move_struct
 windows t223_defer
 windows t225_panic
+windows t226_os
 windows t227_math_full
 windows t228_postfix
 windows t229_many_structs
@@ -499,6 +502,7 @@ windows t286_naked
 windows t289_cpu_atomic
 windows t290_abi
 windows t292_device
+windows t335_big_block
 windows t337_free_then_new
 windows t338_licm_exprs
 windows t339_struct_temps
@@ -624,8 +628,10 @@ windows t520_png
 windows t521_sprite
 windows t522_tilemap
 windows t523_phys2d
+windows t525_jobs
 windows t526_spritebatch
 windows t527_shaders
+windows t529_tasks
 windows t530_itf
 windows t537_appcanvas
 windows t540_many_functions
@@ -652,6 +658,7 @@ windows t577_min_max_abs
 windows t578_vec_heap
 windows t579_vec_rows
 windows t580_far_global
+windows t590_gemm_tile
 windows t591_string_brace_init
 windows t591_struct_slots
 windows t592_ptr_vec
@@ -708,6 +715,7 @@ windows t653_tail_recursion
 windows t654_branchless
 windows t655_mem_forward
 windows t656_vec_stencil
+windows t657_pinned_address
 windows t667_fnv_struct
 windows t671_jout_comma
 windows t672_two_counters_string
@@ -737,7 +745,9 @@ windows t704_nostd_core
 windows t711_utf8_helpers
 windows t712_pool
 windows t713_pool_word
+windows t714_multithread_new_loop
 windows t715_using_single
+windows t717_thread_join_race
 windows t718_fnptr_cast
 windows t719_i16_tree
 windows t71_char_cout
@@ -764,6 +774,7 @@ windows t818_win_double
 windows t820_files
 windows t821_dirs
 windows t822_time
+windows t823_multitask
 windows t824_loop_local_string_free
 windows t825_x86_tree_conv_call
 windows t826_poke32_one_store

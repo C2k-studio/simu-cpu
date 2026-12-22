@@ -15,10 +15,13 @@ String gui_keys;
 bool gui_keys_read;
 i64 wt_n;                      // threads made so far, the main one included
 i64 wt_cur;
-i64 wt_regs[128];              // 8 threads x 16 registers
-i64 wt_rip[8];
-i64 wt_fs[8];
-i64 wt_state[8];               // 1 runs, 2 ended
+i64 wt_regs[1024];             // 64 threads x 16 registers
+i64 wt_rip[64];
+i64 wt_fs[64];
+i64 wt_state[64];              // 1 runs, 2 ended
+i64 wt_stk[64];                // the top of the stack of each thread (a slot of an ended thread whose handle is closed is used again, with its stack)
+i64 wt_wake[64];               // the time (ms) at which a thread that is in Sleep goes on (0: not sleeping)
+i64 wt_closed[64];             // 1 when CloseHandle was called on the handle of the thread
 i64 wt_idle;                   // blocked tries in a row: a deadlock when it gets big
 
 void wt_init() {
@@ -64,12 +67,21 @@ void wt_end() {
 }
 // CreateThread(attributes, stack size, start, parameter, flags, &id): the handle
 i64 wt_create(i64 start, i64 param, i64 idp) {
-    if wt_n >= 8 { win_lasterr = 8; return 0; }
-    i64 t = wt_n;
-    i64 size = 1048576;
-    if wmmap[0] + size > wsize - 0x1000000 { win_lasterr = 8; return 0; }
-    i64 top = wmmap[0] + size;
-    wmmap[0] += size;
+    i64 t = 0 - 1;
+    for k = 1 < wt_n; k++ { if wt_state[k] == 2 && wt_closed[k] == 1 { t = k; break; } }          // an ended thread whose handle is closed: its place is free
+    i64 top = 0;
+    if t >= 0 { top = wt_stk[t]; }
+    else {
+        if wt_n >= 64 { win_lasterr = 8; return 0; }
+        t = wt_n;
+        i64 size = 1048576;
+        if wmmap[0] + size > wsize - 0x1000000 { win_lasterr = 8; return 0; }
+        top = wmmap[0] + size;
+        wmmap[0] += size;
+        wt_n += 1;
+        wt_stk[t] = top;
+    }
+    wt_closed[t] = 0;
     i64 sp = top - 72;                                       // as after a call: sp + 8 is a multiple of 16, with the shadow space above
     win_wr(sp, 8, win_hook() + 16);                          // hook 1: the return of a thread
     for i = 0 < 16; i++ { wt_regs[t * 16 + i] = 0; }
@@ -78,7 +90,6 @@ i64 wt_create(i64 start, i64 param, i64 idp) {
     wt_rip[t] = start;
     wt_fs[t] = wfs[0];
     wt_state[t] = 1;
-    wt_n += 1;
     if idp != 0 { win_wr(idp, 4, 1000 + t); }
     return 0x300 + t;
 }

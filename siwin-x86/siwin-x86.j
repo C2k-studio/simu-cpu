@@ -17,7 +17,25 @@ i64^ wrun;                      // 1 while the program runs
 i64^ wexit;                     // the exit code
 i64^ wbrk0;                     // the heap: its start and its end
 i64^ wbrk;
-i64^ wmmap;                     // the next free address for a map
+i64^ wmmap;
+i64 wv_at[64]; i64 wv_len[64]; i64 wv_n;                // the places that VirtualAlloc gave from the top (to give them back)
+void wv_zero(i64 at, i64 len) {
+    if len <= 0 || at < 0 || at + len > wsize { return; }
+    if (at & 4095) == 0 && (len & 4095) == 0 && len >= 65536 { Sys::call(233, (i64)(wmem + at), len, 4, 0, 0, 0); return; }     // madvise(MADV_DONTNEED): the host gives the pages back, they read as zero
+    for i in 0..len { wmem[at + i] = 0; }
+}
+void wv_note(i64 at, i64 len) { if wv_n < 64 { wv_at[wv_n] = at; wv_len[wv_n] = len; wv_n += 1; } }
+void wv_release(i64 at) {
+    for k in 0..wv_n {
+        if wv_at[k] == at {
+            wv_zero(at, wv_len[k]);
+            if at + wv_len[k] == wmmap[0] { wmmap[0] = at; }          // the top: the place is free for the next call (a place in the middle stays used)
+            wv_n -= 1; wv_at[k] = wv_at[wv_n]; wv_len[k] = wv_len[wv_n];
+            return;
+        }
+    }
+}
+void wv_decommit(i64 at, i64 len) { wv_zero(at, (len + 4095) & ~4095); }                     // the next free address for a map
 
 void win_bind(GuestState^ g) {
     wmem = g^.mem; wsize = g^.size; wregs = g^.regs; wrip = g^.rip; wfs = g^.fsbase;
@@ -203,7 +221,6 @@ bool win_zero(String fn) {
     if win_same(fn, "GetConsoleMode") { return true; }
     if win_same(fn, "GetConsoleScreenBufferInfo") { return true; }          // not a console
     if win_same(fn, "GetNumberOfConsoleInputEvents") { return true; }
-    if win_same(fn, "GetEnvironmentVariableW") { return true; }
     return false;
 }
 
@@ -403,6 +420,14 @@ i64 win_put_wide(i64 dst, String s) {
 bool win_misc(String fn, i64 a1, i64 a2, i64 a3) {
     win_tfr = 0;
     if win_same(fn, "VirtualProtect") { win_tfr = 1; return true; }
+    if win_same(fn, "GetEnvironmentVariableW") {                       // (name, buffer, size in characters): the variables of the host; not found: 0 and the error 203
+        Option<String> v = Env::get(win_wpath(a1));
+        if v.is_none() { win_lasterr = 203; win_tfr = 0; return true; }
+        String val = v.unwrap();
+        if a3 <= val.len { win_tfr = val.len + 1; return true; }          // the buffer is too small: the size that is needed, with the end mark
+        win_tfr = win_put_wide(a2, val);
+        return true;
+    }
     if win_same(fn, "GetCurrentProcessId") { win_tfr = Sys::getpid(); return true; }
     if win_same(fn, "SetCurrentDirectoryW") {
         String p = win_wpath(a1);
@@ -586,10 +611,16 @@ void win_call() {
     } else if win_same(fn, "GetLastError") { ret = win_lasterr; } else if win_same(fn, "VirtualAlloc") {                        // (address, size, type, protection): fresh zero memory
         i64 len = (a2 + 4095) & ~4095;
         if len <= 0 || wmmap[0] + len > wsize - 0x1000000 { ret = 0; }
-        else { ret = wmmap[0]; wmmap[0] += len; }
-    } else if win_same(fn, "VirtualFree") { ret = 1; }
+        else if a1 != 0 && (a1 & 4095) == 0 && a1 >= 4096 && a1 + len <= wsize - 0x1000000 { ret = a1; wv_zero(a1, len); }      // the place that the program asks for
+        else if (a3 & 0x2000) == 0 && a1 == 0 { ret = 0; }                                                                       // a commit with no address and no reserve: nothing to commit
+        else { ret = wmmap[0]; wv_note(ret, len); wmmap[0] += len; }
+    } else if win_same(fn, "VirtualFree") {                                                                                      // (address, size, type): MEM_RELEASE gives the place back
+        ret = 1;
+        if (a3 & 0x8000) != 0 { wv_release(a1); } else if (a3 & 0x4000) != 0 { wv_decommit(a1, a2); }
+    }
     else if win_same(fn, "CloseHandle") {
         i64 fd = a1 - 0x100;
+        if a1 >= 0x300 && a1 < 0x340 { wt_closed[a1 - 0x300] = 1; }                         // the handle of a thread: when the thread has ended, its place can be used again
         if fd > 2 && win_may(fd) { Sys::close(fd); win_fd[fd] = false; }
         ret = 1;
     }
@@ -600,7 +631,22 @@ void win_call() {
         if th >= 0 && th < wt_n && wt_state[th] != 2 { wt_block(); return; }
         ret = 0;
     }
-    else if win_same(fn, "Sleep") && wt_n > 1 { ret = 0; if gp_on == 1 { Time::sleep_ms(a1 & 0xffff); } }          // another thread may run: no real waiting
+    else if win_same(fn, "Sleep") && wt_n > 1 && gp_on == 0 {                                                                 // another thread may run: the thread waits for its own time and the others go on
+        i64 ms = a1 & 0xffffffff;
+        if wt_wake[wt_cur] == 0 { wt_wake[wt_cur] = Time::now_ms() + ms; }
+        i64 left = wt_wake[wt_cur] - Time::now_ms();
+        if left > 0 {
+            i64 others = 0;
+            for t = 0 < wt_n; t++ { if t != wt_cur && wt_state[t] == 1 && wt_wake[t] == 0 { others = 1; } }
+            if others == 0 { i64 nap = left; if nap > 5 { nap = 5; } Time::sleep_ms(nap); }                                                           // every thread sleeps: do not spin
+            wt_idle = 0;
+            wt_yield();
+            return;                                                                                                          // the call is tried again (the instruction pointer stays on its hook)
+        }
+        wt_wake[wt_cur] = 0;
+        ret = 0;
+    }
+    else if win_same(fn, "Sleep") && wt_n > 1 { ret = 0; if gp_on == 1 { Time::sleep_ms(a1 & 0xffff); } }
     else if win_same(fn, "SetHandleInformation") { ret = 1; }
     else if win_same(fn, "GetExitCodeProcess") { ret = 0; }
     else if win_one(fn) { ret = 1; }                              // the start of a program of jexcmp: nothing to set up here
