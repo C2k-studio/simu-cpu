@@ -1806,7 +1806,21 @@ void sm_do_loadstore(i64 w) {
     if wb != 0 { sm_setsp(rn, newbase, 1); }
 }
 
+// crc32b/h/w/x and crc32cb/ch/cw/cx: the CRC of the data bytes (little endian), reflected, without the inversion at the start and the end (the program does that)
+void sm_do_crc(i64 w) {
+    i64 rm = (w >> 16) & 31; i64 rn = (w >> 5) & 31; i64 rd = w & 31;
+    i64 c = (w >> 12) & 1; i64 sz = (w >> 10) & 3;
+    i64 poly = 0xEDB88320; if c == 1 { poly = 0x82F63B78; }
+    i64 crc = sm_getx(rn, 0); i64 data = sm_getx(rm, 1);
+    i64 nb = 1 << sz;
+    for k in 0..nb {
+        crc = crc xor ((data >> (8 * k)) & 255);
+        for j in 0..8 { i64 lsb = crc & 1; crc = sm_lsr(crc, 1); if lsb == 1 { crc = crc xor poly; } }
+    }
+    sm_setx(rd, crc & 0xFFFFFFFF, 0);
+}
 void sm_do_dp_register(i64 w) {
+    if (w & 0x7FE0E000) == 0x1AC04000 { sm_do_crc(w); return; }
     i64 sf = (w >> 31) & 1;
     i64 rm = (w >> 16) & 31;
     i64 rn = (w >> 5) & 31;
