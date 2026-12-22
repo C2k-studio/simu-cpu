@@ -24,6 +24,9 @@ i64 x86_exit_code;
 i64 x86_g_min;                      // the top bit: unsigned comparison = signed comparison of (a xor g_min)
 i64 x86_brk_start; i64 x86_brk_cur;
 i64 x86_mmap_next;
+i64 x86_mmap_base;                  // where the area of mmap starts (a hole that munmap leaves below x86_mmap_next is on the free list)
+i64 x86_fr_at[64]; i64 x86_fr_len[64]; i64 x86_fr_n;       // the holes of the mmap area (a munmap in the middle)
+i64 x86_rs_at[16]; i64 x86_rs_len[16]; i64 x86_rs_n;       // the places that a MAP_FIXED took above x86_mmap_next: the next mmap goes round them
 i64 x86_icount;
 i64 x86_ilimit;
 i64 x86_want_count;
@@ -750,6 +753,65 @@ i64 x86_sys_kill(i64 pid, i64 sig) {
     return Sys::kill(pid, sig);
 }
 
+// ---- mmap and munmap of the guest: an anonymous place is always zero. Freed places go back: a place at the top lowers x86_mmap_next, another one is a hole for the next mmap.
+void x86_zero_range(i64 at, i64 len) {
+    if len <= 0 { return; }
+    if (at & 4095) == 0 && (len & 4095) == 0 && len >= 65536 { Sys::call(233, (i64)(x86_gm + at), len, 4, 0, 0, 0); return; }     // madvise(MADV_DONTNEED): the host gives the pages back, they read as zero
+    for i in 0..len { x86_gm[at + i] = 0; }
+}
+i64 x86_sys_mmap(i64 addr, i64 length, i64 flags) {
+    i64 len = (length + 4095) & ~4095;
+    if len <= 0 || (flags & 32) == 0 { return -19; }                // a file is not mapped (anonymous only)
+    if (flags & 16) != 0 {                                          // MAP_FIXED: the place that the program asks for
+        if (addr & 4095) != 0 || addr < 4096 || addr + len > x86_gsize - 0x1000000 { return -12; }
+        if addr >= x86_mmap_next && x86_rs_n < 16 { x86_rs_at[x86_rs_n] = addr; x86_rs_len[x86_rs_n] = len; x86_rs_n += 1; }
+        x86_zero_range(addr, len);
+        return addr;
+    }
+    for k in 0..x86_fr_n {                                          // a hole that is big enough (the first one)
+        if x86_fr_len[k] >= len {
+            i64 at = x86_fr_at[k];
+            x86_fr_at[k] += len; x86_fr_len[k] -= len;
+            if x86_fr_len[k] == 0 { x86_fr_n -= 1; x86_fr_at[k] = x86_fr_at[x86_fr_n]; x86_fr_len[k] = x86_fr_len[x86_fr_n]; }
+            x86_zero_range(at, len);
+            return at;
+        }
+    }
+    i64 at = x86_mmap_next;
+    for r in 0..x86_rs_n { if at < x86_rs_at[r] + x86_rs_len[r] && at + len > x86_rs_at[r] { at = x86_rs_at[r] + x86_rs_len[r]; } }     // not over a MAP_FIXED place
+    if at + len > x86_gsize - 0x1000000 { return -12; }
+    x86_mmap_next = at + len;
+    return at;
+}
+i64 x86_sys_munmap(i64 addr, i64 length) {
+    i64 len = (length + 4095) & ~4095;
+    if (addr & 4095) != 0 || len <= 0 { return -22; }
+    if addr < x86_mmap_base || addr + len > x86_mmap_next { return 0; }      // not ours (brk, a fixed place above the top): nothing to give back
+    x86_zero_range(addr, len);
+    if addr + len == x86_mmap_next {                                 // the top: lower it, then take back the holes that now touch it
+        x86_mmap_next = addr;
+        i64 again = 1;
+        while again == 1 {
+            again = 0;
+            for k in 0..x86_fr_n {
+                if x86_fr_at[k] + x86_fr_len[k] == x86_mmap_next {
+                    x86_mmap_next = x86_fr_at[k];
+                    x86_fr_n -= 1; x86_fr_at[k] = x86_fr_at[x86_fr_n]; x86_fr_len[k] = x86_fr_len[x86_fr_n];
+                    again = 1;
+                    break;
+                }
+            }
+        }
+        return 0;
+    }
+    for k in 0..x86_fr_n {                                           // a hole next to a hole: one hole
+        if x86_fr_at[k] + x86_fr_len[k] == addr { x86_fr_len[k] += len; return 0; }
+        if addr + len == x86_fr_at[k] { x86_fr_at[k] = addr; x86_fr_len[k] += len; return 0; }
+    }
+    if x86_fr_n < 64 { x86_fr_at[x86_fr_n] = addr; x86_fr_len[x86_fr_n] = len; x86_fr_n += 1; }       // (a 65th hole is lost: the room stays used)
+    return 0;
+}
+
 i64 x86_do_syscall() {
     i64 nr = x86_r[0];
     i64 a1 = x86_r[7]; i64 a2 = x86_r[6]; i64 a3 = x86_r[2]; i64 a4 = x86_r[10];
@@ -810,15 +872,9 @@ i64 x86_do_syscall() {
         if a1 >= x86_brk_start && a1 < x86_mmap_next - 4096 { x86_brk_cur = a1; }
         return x86_brk_cur;
     }
-    if nr == 9 {                                              // mmap: anonymous only
-        i64 len = (a2 + 4095) & ~4095;
-        if (a4 & 32) == 0 { return -19; }
-        i64 at = x86_mmap_next;
-        if at + len > x86_gsize - 0x1000000 { return -12; }
-        x86_mmap_next = at + len;
-        return at;
-    }
-    if nr == 11 || nr == 10 || nr == 28 { return 0; }         // munmap, mprotect, madvise: nothing to do
+    if nr == 9 { return x86_sys_mmap(a1, a2, a4); }           // mmap: anonymous only
+    if nr == 11 { return x86_sys_munmap(a1, a2); }            // munmap: the place is given back
+    if nr == 10 || nr == 28 { return 0; }                     // mprotect, madvise: nothing to do
     if nr == 158 {                                            // arch_prctl
         if a1 == 0x1002 { x86_fsbase = a2; return 0; }
         if a1 == 0x1003 { x86_wr(a2, 8, x86_fsbase); return 0; }
@@ -841,8 +897,9 @@ i64 x86_do_syscall() {
     if nr == 59 { return x86_exec(a1, a2); }                   // execve (the variables stay the ones of simucli)
     if nr == 61 {                                              // wait4
         i64 st = 0;
-        i64 r = Sys::wait(a1, @st);
-        if r >= 0 && a2 > 0 && a2 + 4 <= x86_gsize { x86_wr(a2, 4, st & 0xffffffff); }
+        i64 r = 0;
+        if (a3 & 1) != 0 { r = Sys::try_wait(a1, @st); } else { r = Sys::wait(a1, @st); }          // WNOHANG: 0 when the child is still running
+        if r > 0 && a2 > 0 && a2 + 4 <= x86_gsize { x86_wr(a2, 4, st & 0xffffffff); }
         return r;
     }
     // who the program is: root of its own folder; prctl has nothing to set
@@ -856,10 +913,16 @@ i64 x86_do_syscall() {
     }
     if nr == 200 { return x86_sys_kill(Sys::getpid(), a2); }     // tkill: a thread of this program
     if nr == 234 { return x86_sys_kill(Sys::getpid(), a3); }     // tgkill
-    if nr == 7 {                                               // poll: every descriptor is ready (a read then waits by itself)
-        if a1 <= 0 || a2 < 0 || a2 > 64 || a1 + 8 * a2 > x86_gsize { return -14; }
-        for i = 0 < a2; i++ { x86_wr(a1 + 8 * i + 6, 2, x86_rd(a1 + 8 * i + 4, 2) & 5); }
-        return a2;
+    if nr == 7 || nr == 271 {                                  // poll(fds, n, ms), ppoll(fds, n, timespec): the descriptors are those of the host, so the host asks (a read does not hang after a "ready")
+        if a2 < 0 || a2 > 1024 || (a2 > 0 && (a1 <= 0 || a1 + 8 * a2 > x86_gsize)) { return -14; }
+        i64 ts[2];
+        void^ tp = null;
+        if nr == 7 {
+            if a3 >= 0 { ts[0] = a3 / 1000; ts[1] = (a3 % 1000) * 1000000; tp = (void^)@ts; }          // a negative time waits for ever
+        } else if a3 > 0 && a3 + 16 <= x86_gsize {
+            ts[0] = x86_rd(a3, 8); ts[1] = x86_rd(a3 + 8, 8); tp = (void^)@ts;
+        }
+        return Sys::ppoll((void^)(x86_gm + a1), a2, tp);
     }
     if nr == 22 || nr == 293 {                                 // pipe, pipe2
         if a1 <= 0 || a1 + 8 > x86_gsize { return -14; }
@@ -1016,6 +1079,7 @@ i64 x86_do_syscall() {
         i64 kind = a2 & 15;
         if a1 == 2 && kind == 1 { return Sys::socket_tcp(); }
         if a1 == 2 && kind == 2 { return Sys::socket_udp(); }
+        if a1 == 1 && kind == 1 { return Sys::socket_local(); }                                 // AF_UNIX stream
         return -97;                                                                             // EAFNOSUPPORT: no other kind here (yet)
     }
     if nr == 53 {                                                                               // socketpair(domain, type, protocol, fds)
@@ -2146,6 +2210,8 @@ i64 x86_load_elf(String path, String[] args, i64 first_arg) {
     x86_brk_start = (top + 4095) & ~4095;
     x86_brk_cur = x86_brk_start;
     x86_mmap_next = x86_gsize / 2;
+    x86_mmap_base = x86_mmap_next;
+    x86_fr_n = 0; x86_rs_n = 0;
     // the stack: the strings, then argc, argv, envp, auxv
     i64 sp = x86_gsize - 4096;
     i64 n = args.len - first_arg;

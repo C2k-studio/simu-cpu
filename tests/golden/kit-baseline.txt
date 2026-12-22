@@ -1,6 +1,7 @@
 linux t114_struct_ctor
 linux t124_string_literal
 linux t126_define
+linux t128_std_file
 linux t135_float_basic
 linux t136_float_func
 linux t140_mem_alloc
@@ -103,6 +104,7 @@ linux t286_naked
 linux t289_cpu_atomic
 linux t290_abi
 linux t292_device
+linux t335_big_block
 linux t337_free_then_new
 linux t338_licm_exprs
 linux t339_struct_temps
@@ -231,10 +233,13 @@ linux t515_inherit
 linux t516_virtual
 linux t517_interp
 linux t519_default_args
+linux t520_png
+linux t521_sprite
 linux t522_tilemap
 linux t523_phys2d
 linux t525_jobs
 linux t526_spritebatch
+linux t527_shaders
 linux t529_tasks
 linux t530_itf
 linux t537_appcanvas
@@ -245,6 +250,7 @@ linux t549_arr_hoist
 linux t551_xtorch_autograd
 linux t552_xtorch_train
 linux t553_xtorch_layers
+linux t555_gguf
 linux t558_i8x16_dot
 linux t560_many_params
 linux t561_float_regs
@@ -318,6 +324,7 @@ linux t653_tail_recursion
 linux t654_branchless
 linux t655_mem_forward
 linux t656_vec_stencil
+linux t657_pinned_address
 linux t667_fnv_struct
 linux t671_jout_comma
 linux t672_two_counters_string
@@ -342,6 +349,8 @@ linux t693_far_fields
 linux t694_local_names
 linux t696_interp_end
 linux t697_return_list
+linux t698_sys_named
+linux t700_term
 linux t701_signal
 linux t703_split_into_place
 linux t704_nostd_core
@@ -388,9 +397,11 @@ linux t83_shortcircuit
 linux t85_cout_shift
 linux t89_cout_chain
 linux t91_global_array
+linux t96_syscall
 windows t114_struct_ctor
 windows t124_string_literal
 windows t126_define
+windows t128_std_file
 windows t135_float_basic
 windows t136_float_func
 windows t140_mem_alloc
@@ -609,9 +620,12 @@ windows t515_inherit
 windows t516_virtual
 windows t517_interp
 windows t519_default_args
+windows t520_png
+windows t521_sprite
 windows t522_tilemap
 windows t523_phys2d
 windows t526_spritebatch
+windows t527_shaders
 windows t530_itf
 windows t537_appcanvas
 windows t540_many_functions
@@ -621,6 +635,7 @@ windows t549_arr_hoist
 windows t551_xtorch_autograd
 windows t552_xtorch_train
 windows t553_xtorch_layers
+windows t555_gguf
 windows t558_i8x16_dot
 windows t560_many_params
 windows t561_float_regs
