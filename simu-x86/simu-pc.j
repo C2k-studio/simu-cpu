@@ -971,6 +971,7 @@ i64 pc_open(String path, bool read_keys) {
     x86_nullpage = 0;
     x86_gsize = 1 << 26;                                            // 64 MiB of RAM (only what is touched takes memory)
     x86_gm = (char^)Sys::mmap(x86_gsize);
+    x86_glim = x86_gsize;
     if x86_gm == null { jerr << host_prefix() << "cannot get memory\n"; return 1; }
     Result<String, Error> pr = Fs::read_bytes(path);
     if !pr.is_ok() { jerr << host_prefix() << "cannot read " << path << "\n"; return 1; }

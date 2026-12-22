@@ -115,6 +115,7 @@ linux t347_const_cells
 linux t348_named_block
 linux t351_nofma
 linux t352_slice_view
+linux t356_pragma_read
 linux t358_simd_types
 linux t359_float_struct_init
 linux t360_simd_ops

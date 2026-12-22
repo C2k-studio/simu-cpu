@@ -16,6 +16,7 @@ i64 x86_sa_h[65]; i64 x86_sa_f[65]; i64 x86_sa_r[65]; i64 x86_sa_m[65];     // s
 i64 x86_sig_blocked; i64 x86_sig_pending;                                  // bit n - 1 is signal n
 i64 x86_sig_watch;                                                         // the signals that the program handles: simucli watches them (a `kill` from another process)
 i64 x86_fault_sig; i64 x86_fault_addr;                                     // a fault that the program may handle: the signal, the address
+i64 x86_glim;                       // the limit that every access is compared with: the size of the memory, or 0 while some page has a mark (then every access takes the slow way, x86_chk)
 i64 x86_nullpage;                    // 1 for a user program (Linux, Windows): the first page is never there, a pointer that is null is a fault (SIGSEGV on a real machine); 0 for a PC, where address 0 is the table of the vectors
 i64 x86_cf; i64 x86_zf; i64 x86_sf; i64 x86_of; i64 x86_pf; i64 x86_af; i64 x86_df;
 i64 x86_fsbase; i64 x86_gsbase;
@@ -70,6 +71,7 @@ void x86_fault(String msg) {
     if x86_nullpage == 1 && x86_sa_h[11] > 1 && x86_fault_sig == 0 && ((x86_sig_blocked >> 10) & 1) == 0 {      // the program has a SIGSEGV handler: the fault is a signal
         x86_fault_sig = 11;
         x86_running = 0;
+        x86_fault_throw();
         return;
     }
     jerr << host_prefix() << msg << " at rip=0x" << tohex(x86_rip) << "\n";
@@ -169,13 +171,13 @@ i64 x86_xlate(i64 a, i64 kind) {
 // ---------- memory
 i64 x86_rd8(i64 a) {
     if x86_pg != 0 { a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; } }
-    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 0 || a >= x86_glim || (a < 4096 && x86_nullpage == 1) { return x86_rd8_slow(a); }
     return x86_gm[a] & 255;
 }
 
 void x86_wr8(i64 a, i64 v) {
     if x86_pg != 0 { a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; } }
-    if a < 0 || a >= x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if a < 0 || a >= x86_glim || (a < 4096 && x86_nullpage == 1) { x86_wr8_slow(a, v); return; }
     x86_gm[a] = (char)(v & 255);
 }
 
@@ -184,7 +186,7 @@ i64 x86_rd(i64 a, i64 sz) {
         if (a & 4095) + sz > 4096 { i64 v = 0; i64 i = sz - 1; while i >= 0 { v = (v << 8) | x86_rd8(a + i); i -= 1; } return v; }
         a = x86_xlate(a, 0); if x86_pf_flag == 1 { return 0; }
     }
-    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("read outside the memory (" + tohex(a) + ")"); return 0; }
+    if a < 0 || a + sz > x86_glim || (a < 4096 && x86_nullpage == 1) { return x86_rd_slow(a, sz); }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; return p[0]; }                          // the host is little endian like x86: one load (speed 2026-12-20)
     if sz == 4 { int^ q = (int^)@x86_gm[a]; return q[0] & 4294967295; }
     i64 v = 0;
@@ -198,7 +200,7 @@ void x86_wr(i64 a, i64 sz, i64 v) {
         if (a & 4095) + sz > 4096 { for i in 0..sz { x86_wr8(a + i, v & 255); v = v >> 8; } return; }
         a = x86_xlate(a, 1); if x86_pf_flag == 1 { return; }
     }
-    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) { x86_fault_addr = a; x86_fault("write outside the memory (" + tohex(a) + ")"); return; }
+    if a < 0 || a + sz > x86_glim || (a < 4096 && x86_nullpage == 1) { x86_wr_slow(a, sz, v); return; }
     if sz == 8 { i64^ p = (i64^)@x86_gm[a]; p[0] = v; return; }
     if sz == 4 { int^ q = (int^)@x86_gm[a]; q[0] = (int)(v & 4294967295); return; }
     for i in 0..sz { x86_gm[a + i] = (char)(v & 255); v = v >> 8; }
@@ -366,7 +368,7 @@ void x86_rm_write(i64 sz, i64 v) {
     x86_wr(x86_ea, sz, v);
 }
 
-void x86_push(i64 v) { x86_r[4] -= 8; x86_wr(x86_r[4], 8, v); }
+void x86_push(i64 v) { i64 sp = x86_r[4] - 8; x86_wr(sp, 8, v); x86_r[4] = sp; }                 // the store first: a fault (the signal) leaves rsp as it was
 i64 x86_pop() { i64 v = x86_rd(x86_r[4], 8); x86_r[4] += 8; return v; }
 
 // ---------- 128 bit helpers
@@ -707,6 +709,7 @@ i64 x86_sys_sigaction(i64 sig, i64 act, i64 old, i64 size) {
         if act < 0 || act + 32 > x86_gsize { return -14; }
         x86_sa_h[sig] = x86_rd(act, 8); x86_sa_f[sig] = x86_rd(act + 8, 8); x86_sa_r[sig] = x86_rd(act + 16, 8); x86_sa_m[sig] = x86_rd(act + 24, 8);
         i64 bit = 1 << (sig - 1);
+               // go to the loop that saves the registers (x86_go)
         if x86_sa_h[sig] > 1 { x86_sig_watch = x86_sig_watch | bit; Signal::watch(sig); }
         else { x86_sig_watch = x86_sig_watch & (0 - 1 - bit); if x86_sa_h[sig] == 1 { Signal::ignore(sig); } else { Signal::restore(sig); } }
     }
@@ -788,6 +791,7 @@ i64 x86_sys_munmap(i64 addr, i64 length) {
     if (addr & 4095) != 0 || len <= 0 { return -22; }
     if addr < x86_mmap_base || addr + len > x86_mmap_next { return 0; }      // not ours (brk, a fixed place above the top): nothing to give back
     x86_zero_range(addr, len);
+    x86_prot_release(addr, len);
     if addr + len == x86_mmap_next {                                 // the top: lower it, then take back the holes that now touch it
         x86_mmap_next = addr;
         i64 again = 1;
@@ -872,9 +876,19 @@ i64 x86_do_syscall() {
         if a1 >= x86_brk_start && a1 < x86_mmap_next - 4096 { x86_brk_cur = a1; }
         return x86_brk_cur;
     }
-    if nr == 9 { return x86_sys_mmap(a1, a2, a4); }           // mmap: anonymous only
+    if nr == 9 {                                              // mmap: anonymous only
+        i64 got = x86_sys_mmap(a1, a2, a4);
+        if got > 0 { x86_prot_set(got, (a2 + 4095) & ~4095, x86_prot_mark(a3)); }
+        return got;
+    }
     if nr == 11 { return x86_sys_munmap(a1, a2); }            // munmap: the place is given back
-    if nr == 10 || nr == 28 { return 0; }                     // mprotect, madvise: nothing to do
+    if nr == 10 {                                             // mprotect(addr, length, rights)
+        if (a1 & 4095) != 0 || a2 < 0 || a1 < 4096 || a1 + a2 > x86_gsize { return -22; }
+        if a2 == 0 { return 0; }
+        x86_prot_set(a1, (a2 + 4095) & ~4095, x86_prot_mark(a3));
+        return 0;
+    }
+    if nr == 28 { return 0; }                                 // madvise: nothing to do
     if nr == 158 {                                            // arch_prctl
         if a1 == 0x1002 { x86_fsbase = a2; return 0; }
         if a1 == 0x1003 { x86_wr(a2, 8, x86_fsbase); return 0; }
@@ -2192,6 +2206,9 @@ i64 x86_load_elf(String path, String[] args, i64 first_arg) {
     i64 phnum = ((f[57] & 255) << 8) | (f[56] & 255);
     i64 phent = ((f[55] & 255) << 8) | (f[54] & 255);
     i64 top = 0;
+    x86_prot_reset();                                                        // a new program: the page rights of the old one are gone
+    i64 ro_at[16]; i64 ro_end[16]; i64 ro_n = 0;                            // the segments that are read only (no PF_W, and no PF_X: the code is not looked at)
+    i64 rw_at[16]; i64 rw_end[16]; i64 rw_n = 0;
     for p in 0..phnum {
         i64 o = phoff + p * phent;
         i64 ptype = (f[o] & 255) | ((f[o + 1] & 255) << 8) | ((f[o + 2] & 255) << 16) | ((f[o + 3] & 255) << 24);
@@ -2206,6 +2223,16 @@ i64 x86_load_elf(String path, String[] args, i64 first_arg) {
         if vaddr < 0 || vaddr + memsz > x86_gsize / 2 { jerr << host_prefix() << "a segment is outside the guest memory (0x" << tohex(vaddr) << ")\n"; return 0; }
         for i in 0..filesz { x86_gm[vaddr + i] = f[off + i]; }
         if vaddr + memsz > top { top = vaddr + memsz; }
+        i64 pflags = (f[o + 4] & 255) | ((f[o + 5] & 255) << 8);
+        if (pflags & 3) == 0 { if ro_n < 16 { ro_at[ro_n] = vaddr; ro_end[ro_n] = vaddr + memsz; ro_n += 1; } }       // PF_R only: PF_X is 1, PF_W is 2
+        else if rw_n < 16 { rw_at[rw_n] = vaddr; rw_end[rw_n] = vaddr + memsz; rw_n += 1; }
+    }
+    for r in 0..ro_n {                                                       // a page that holds a part of another segment stays plain
+        for pg in (ro_at[r] >> 12)..((ro_end[r] + 4095) >> 12) {
+            bool shared = false;
+            for w in 0..rw_n { if pg * 4096 < rw_end[w] && pg * 4096 + 4096 > rw_at[w] { shared = true; } }
+            if !shared && pg > 0 { x86_prot_set(pg * 4096, 4096, 2); }
+        }
     }
     x86_brk_start = (top + 4095) & ~4095;
     x86_brk_cur = x86_brk_start;
@@ -2326,6 +2353,7 @@ i64 x86_open(String path, String[] args, i64 first, bool with_env, i64 limit, bo
     x86_gm = (char^)Sys::mmap(x86_gsize);
     if x86_gm == null { x86_gsize = 1 << 30; x86_gm = (char^)Sys::mmap(x86_gsize); }
     if x86_gm == null { x86_gsize = 1 << 28; x86_gm = (char^)Sys::mmap(x86_gsize); }
+    x86_glim = x86_gsize;
     if x86_gm == null { jerr << host_prefix() << "cannot get memory for the program (close apps: the phone is full)\n"; return 0; }
     Result<String, Error> pr = Fs::read_bytes(path);
     bool is_pe = false;
@@ -2366,27 +2394,34 @@ i64 x86_go() {
     i64 why = 0;
     std_sig_seen[2] = 0;
     Signal::watch(2);                                             // Ctrl-C stops the run (it does not end simucli)
+    x86_in_go_set(1);
     while true {
-    while x86_running == 1 {
-        if (x86_icount & 1023) == 0 {
-            if std_sig_seen[2] == 1 && x86_sa_h[2] <= 1 { x86_running = 0; why = 3; break; }       // Ctrl-C ends the run unless the program handles SIGINT
-            if x86_sig_watch != 0 { x86_sig_poll(); if x86_sig_pending != 0 { x86_sig_dispatch(); } }
+        try {                                                     // a fault that the program handles throws out of the instruction (x86_fault): nothing of it is done, x86_rip is its place
+            while x86_running == 1 {
+                if (x86_icount & 1023) == 0 {
+                    if std_sig_seen[2] == 1 && x86_sa_h[2] <= 1 { x86_running = 0; why = 3; break; }       // Ctrl-C ends the run unless the program handles SIGINT
+                    if x86_sig_watch != 0 { x86_sig_poll(); if x86_sig_pending != 0 { x86_sig_dispatch(); } }
+                }
+                if x86_trace == 1 { x86_trace_line(); }
+                if x86_os_on == 1 && x86_rip >= x86_os_hook && x86_rip < x86_os_hook + 4096 { x86_os^.call(); } else { x86_step(); }
+                x86_icount += 1;
+                if xt_n > 1 { x86_thr_tick(); }
+                if x86_ilimit > 0 && x86_icount >= x86_ilimit { x86_running = 0; why = 2; }
+            }
+        } catch (e) {
+            if x86_fault_sig == 0 { x86_in_go_set(0); throw e; }      // not a fault of the program
         }
-        if x86_trace == 1 { x86_trace_line(); }
-        if x86_os_on == 1 && x86_rip >= x86_os_hook && x86_rip < x86_os_hook + 4096 { x86_os^.call(); } else { x86_step(); }
-        x86_icount += 1;
-        if xt_n > 1 { x86_thr_tick(); }
-        if x86_ilimit > 0 && x86_icount >= x86_ilimit { x86_running = 0; why = 2; }
+        if x86_fault_sig != 0 && why == 0 {                       // a fault that the program handles: SIGSEGV with the address (code 1: the page is not there, 2: the rights say no)
+            i64 fs = x86_fault_sig;
+            x86_fault_sig = 0;
+            x86_running = 1;
+            i64 fc = x86_fault_code_take();
+            x86_deliver(fs, fc, x86_fault_addr);
+            continue;
+        }
+        break;
     }
-    if x86_fault_sig != 0 && why == 0 {                                       // a fault that the program handles: SIGSEGV with the address (code 1: the page is not there)
-        i64 fs = x86_fault_sig;
-        x86_fault_sig = 0;
-        x86_running = 1;
-        x86_deliver(fs, 1, x86_fault_addr);
-        continue;
-    }
-    break;
-    }
+    x86_in_go_set(0);
     Signal::restore(2);
     return why;
 }
@@ -2435,5 +2470,78 @@ i64 x86_machine_of(String path) {
     if x86_os_knows(f) { return 0x3e; }                          // a Windows program of x86-64 runs on this core too
     if f.len < 64 || (f[0] & 255) != 0x7f || f[1] != 'E' || f[2] != 'L' || f[3] != 'F' { return 0; }
     return ((f[19] & 255) << 8) | (f[18] & 255);
+}
+
+char^ x86_prot;                     // one byte for each page of 4096 bytes: 1 no read (PROT_NONE), 2 no write (a read-only page); 0 for the plain pages (nearly all)
+i64 x86_prot_n;                     // how many pages have a mark
+i64 x86_fault_code;                 // si_code of the fault that the program handles: 1 the page is not there, 2 the page is there but the rights say no
+i64 x86_in_go;                      // 1 while x86_go runs (its try catches the throw of a fault)
+// (these are declared here, at the end of the file, and used from the hot part only through the small functions below)
+void x86_in_go_set(i64 v) { x86_in_go = v; }
+void x86_fault_throw() { if x86_in_go == 1 { throw "a fault of the program"; } }
+i64 x86_fault_code_take() { i64 c = x86_fault_code; x86_fault_code = 1; if c == 0 { c = 1; } return c; }
+void x86_prot_reset() { if x86_prot_n != 0 { x86_prot_set(0, x86_gsize, 0); } x86_fault_code = 1; }
+void x86_prot_release(i64 at, i64 len) { if x86_prot_n != 0 { x86_prot_set(at, len, 0); } }
+// page rights (mprotect, mmap with a protection, a segment of an ELF file without PF_W): the marks are looked at only when some page has one (x86_prot_n)
+void x86_prot_set(i64 at, i64 len, i64 mark) {
+    if at < 0 || len <= 0 || at + len > x86_gsize { return; }
+    if x86_prot == null {
+        if mark == 0 { return; }
+        x86_prot = (char^)Sys::mmap(x86_gsize / 4096);
+        if x86_prot == null { return; }
+    }
+    i64 p0 = at >> 12;
+    i64 p1 = (at + len + 4095) >> 12;
+    for p in p0..p1 {
+        i64 old = x86_prot[p] & 255;
+        if old == 0 && mark != 0 { x86_prot_n += 1; }
+        if old != 0 && mark == 0 { x86_prot_n -= 1; }
+        x86_prot[p] = (char)mark;
+    }
+    if x86_prot_n != 0 { x86_glim = 0; } else { x86_glim = x86_gsize; }
+}
+// the mark of a page from the rights of mprotect / mmap: PROT_READ 1, PROT_WRITE 2 (PROT_NONE 0: neither)
+i64 x86_prot_mark(i64 prot) {
+    if (prot & 3) == 0 { return 1; }
+    if (prot & 2) == 0 { return 2; }
+    return 0;
+}
+// the slow way of an access (an address outside the memory, the null page, or a page with a mark): true when the access is a fault (reported), false when it may go on
+bool x86_chk(i64 a, i64 sz, i64 write) {
+    if a < 0 || a + sz > x86_gsize || (a < 4096 && x86_nullpage == 1) {
+        x86_fault_addr = a;
+        if write == 1 { x86_fault("write outside the memory (" + tohex(a) + ")"); } else { x86_fault("read outside the memory (" + tohex(a) + ")"); }
+        return true;
+    }
+    if x86_prot_n != 0 && x86_prot_bad(a, sz, write) { return true; }
+    return false;
+}
+// true (and the fault) when the access is against the rights of a page
+bool x86_prot_bad(i64 a, i64 sz, i64 write) {
+    i64 p0 = a >> 12;
+    i64 p1 = (a + sz - 1) >> 12;
+    for p in p0..p1 + 1 {
+        i64 m = x86_prot[p] & 255;
+        if m == 0 { continue; }
+        if (m & 1) != 0 || (write == 1 && (m & 2) != 0) {
+            x86_fault_addr = a; x86_fault_code = 2;
+            if write == 1 { x86_fault("write to a page that is not writable (" + tohex(a) + ")"); } else { x86_fault("read of a page that is not readable (" + tohex(a) + ")"); }
+            return true;
+        }
+    }
+    return false;
+}
+i64 x86_rd8_slow(i64 a) { if x86_chk(a, 1, 0) { return 0; } return x86_gm[a] & 255; }
+void x86_wr8_slow(i64 a, i64 v) { if x86_chk(a, 1, 1) { return; } x86_gm[a] = (char)(v & 255); }
+i64 x86_rd_slow(i64 a, i64 sz) {
+    if x86_chk(a, sz, 0) { return 0; }
+    i64 v = 0;
+    i64 i = sz - 1;
+    while i >= 0 { v = (v << 8) | (x86_gm[a + i] & 255); i -= 1; }
+    return v;
+}
+void x86_wr_slow(i64 a, i64 sz, i64 v) {
+    if x86_chk(a, sz, 1) { return; }
+    for i in 0..sz { x86_gm[a + i] = (char)(v & 255); v = v >> 8; }
 }
 
