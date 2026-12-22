@@ -21,17 +21,21 @@ def rd(t):
             if not d: break
             out += d
     return out.decode(errors="replace")
+def until(word, t):                                  # read until the word shows (or t seconds): a loaded phone is slow
+    out = ""; end = time.time() + t
+    while time.time() < end and word not in out: out += rd(0.3)
+    return out
 bad = 0
 def check(name, ok, got=""):
     global bad
     print(("PASS  " if ok else "FAIL  ") + name + ("" if ok else "   got: " + repr(got[-300:])))
     if not ok: bad += 1
 rd(1.0)
-os.write(fd, ("/load " + img + "\r").encode()); t = rd(1.0)
+os.write(fd, ("/load " + img + "\r").encode()); t = until("PC boot sector", 10)
 check("the image is loaded as a PC boot sector", "PC boot sector" in t, t)
-os.write(fd, b"/run\r"); t = rd(1.0)
+os.write(fd, b"/run\r"); t = rd(2.0)
 check("the program is waiting: no key= yet", "key=" not in t, t)
-os.write(fd, b"q"); t = rd(1.5)
+os.write(fd, b"q"); t = until("ended", 15)
 check("the key typed while it runs reaches the program: key=q", "key=q" in t, t)
 check("the program ended", "ended" in t, t)
 os.write(fd, b"/quit\r"); rd(0.5)
