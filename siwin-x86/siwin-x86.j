@@ -384,6 +384,162 @@ i64 win_attr(i64 name, i64 data) {
 
 i64 win_done(bool ok) { if ok { return 1; } win_lasterr = 2; return 0; }
 
+// WinSock: the error of this machine (a negative errno of the call) as the number of WSAGetLastError
+i64 win_ws_map(i64 r) {
+    i64 e = 0 - r;
+    if e == 11 { return 10035; }          // EAGAIN: WSAEWOULDBLOCK
+    if e == 115 || e == 114 { return 10036; }     // EINPROGRESS: WSAEINPROGRESS
+    if e == 111 { return 10061; }         // ECONNREFUSED
+    if e == 110 { return 10060; }         // ETIMEDOUT
+    if e == 104 { return 10054; }         // ECONNRESET
+    if e == 107 { return 10057; }         // ENOTCONN
+    if e == 98 { return 10048; }          // EADDRINUSE
+    if e == 99 { return 10049; }          // EADDRNOTAVAIL
+    if e == 101 { return 10051; }         // ENETUNREACH
+    if e == 113 { return 10065; }         // EHOSTUNREACH
+    if e == 32 { return 10053; }          // EPIPE: WSAECONNABORTED
+    if e == 9 || e == 88 { return 10038; }       // EBADF / ENOTSOCK
+    if e == 22 { return 10022; }          // EINVAL
+    if e == 97 { return 10047; }          // EAFNOSUPPORT
+    if e == 106 { return 10056; }         // EISCONN
+    return 10022;
+}
+// the text of an ANSI string of the guest (for getaddrinfo)
+String win_astr(i64 a) {
+    String s = "";
+    i64 n = 0;
+    while n < 1024 && a > 0 && a + n < wsize && wmem[a + n] != 0 { s.push(wmem[a + n]); n += 1; }
+    return s;
+}
+i64 win_service_port(String sv) {
+    if sv.len == 0 { return 0; }
+    if sv[0] >= '0' && sv[0] <= '9' { return sv.to_int() & 0xffff; }
+    if sv == "http" { return 80; }
+    if sv == "https" { return 443; }
+    if sv == "ftp" { return 21; }
+    if sv == "ssh" { return 22; }
+    if sv == "smtp" { return 25; }
+    if sv == "domain" { return 53; }
+    return 0 - 1;
+}
+// getaddrinfo(node, service, hints, &result): one entry (IPv4). 0 or a WSA error number
+i64 win_getaddrinfo(i64 node, i64 service, i64 hints, i64 resp) {
+    if resp <= 0 || resp + 8 > wsize { return 10014; }
+    String host = "";
+    if node != 0 { host = win_astr(node); }
+    String sv = "";
+    if service != 0 { sv = win_astr(service); }
+    i64 port = win_service_port(sv);
+    if port < 0 { return 11001; }                                         // WSAHOST_NOT_FOUND (a service name that is not known)
+    i64 socktype = 0; i64 flags = 0; i64 family = 0;
+    if hints != 0 && hints + 16 <= wsize { flags = win_rd(hints, 4); family = win_rd(hints + 4, 4); socktype = win_rd(hints + 8, 4); }
+    if family != 0 && family != 2 { return 10047; }                          // only IPv4
+    i64 ip[4];
+    for k in 0..4 { ip[k] = 0; }
+    String hcopy = host + "";
+    if host.len == 0 { if (flags & 1) == 0 { ip[0] = 127; ip[3] = 1; } }       // no name: the loopback, or any address with AI_PASSIVE (1)
+    else if Net::parse_ip(hcopy, @ip[0]) { }
+    else if host == "localhost" { ip[0] = 127; ip[3] = 1; }
+    else {
+        String found = "";
+        switch Net::dns_try_lookup(host + "") { Result::Ok(a): { found = a + ""; } Result::Err(e): { found = ""; } }
+        if found.len == 0 { return 11001; }
+        String fcopy = found + "";
+        if !Net::parse_ip(fcopy, @ip[0]) { return 11001; }
+    }
+    if socktype == 0 { socktype = 1; }
+    i64 at = wmmap[0]; wmmap[0] += 4096;                                    // the entry and its address are in the guest memory (freeaddrinfo gives nothing back)
+    for k in 0..80 { wmem[at + k] = 0; }
+    win_wr(at, 4, 0); win_wr(at + 4, 4, 2); win_wr(at + 8, 4, socktype);
+    if socktype == 1 { win_wr(at + 12, 4, 6); } else if socktype == 2 { win_wr(at + 12, 4, 17); }
+    win_wr(at + 16, 8, 16);                                                 // ai_addrlen
+    win_wr(at + 32, 8, at + 64);                                            // ai_addr
+    win_wr(at + 64, 2, 2);                                                  // sockaddr_in: AF_INET
+    win_wr(at + 66, 1, (port >> 8) & 255); win_wr(at + 67, 1, port & 255);   // the port in network order
+    for k in 0..4 { win_wr(at + 68 + k, 1, ip[k]); }
+    win_wr(resp, 8, at);
+    return 0;
+}
+// select(nfds, readfds, writefds, exceptfds, timeout): the sets are { u_int fd_count; SOCKET fd_array[64] }, the time is { long sec; long usec } (32 bits each)
+i64 win_select(i64 rs, i64 ws, i64 es, i64 tv) {
+    i64 pfd[200];
+    i64 set_of[200];
+    i64 n = 0;
+    for kind in 0..3 {
+        i64 setp = rs;
+        i64 ev = 1;
+        if kind == 1 { setp = ws; ev = 4; }
+        if kind == 2 { setp = es; ev = 2; }
+        if setp > 0 && setp + 8 <= wsize {
+            i64 cnt = win_rd(setp, 4);
+            if cnt > 64 { cnt = 64; }
+            for i in 0..cnt {
+                i64 h = win_rd(setp + 8 + 8 * i, 8);
+                pfd[n] = ((h - 0x100) & 0xffffffff) | (ev << 32);
+                set_of[n] = kind;
+                n += 1;
+            }
+        }
+    }
+    i64 ts[2];
+    void^ tp = null;
+    if tv > 0 && tv + 8 <= wsize { ts[0] = win_rd(tv, 4); ts[1] = win_rd(tv + 4, 4) * 1000; tp = (void^)@ts; }
+    if n == 0 {                                                              // no socket: only the wait
+        if tp != null { Time::sleep_ms(ts[0] * 1000 + ts[1] / 1000000); }
+        return 0;
+    }
+    i64 r = Sys::ppoll((void^)@pfd, n, tp);
+    if r < 0 { win_ws_err = win_ws_map(r); return 0 - 1; }
+    i64 ready = 0;
+    i64 outn[3];
+    for k in 0..3 { outn[k] = 0; }
+    for i in 0..n {
+        i64 rev = (pfd[i] >> 48) & 0xffff;
+        i64 kind = set_of[i];
+        bool hit = false;
+        if kind == 0 { hit = (rev & (1 | 8 | 16)) != 0; }
+        if kind == 1 { hit = (rev & (4 | 8)) != 0; }
+        if kind == 2 { hit = (rev & 2) != 0; }
+        i64 setp = rs;
+        if kind == 1 { setp = ws; }
+        if kind == 2 { setp = es; }
+        if hit {
+            // the sockets that are ready are written back in the same order (the ones before the position i of this set have been written already)
+            i64 h = (pfd[i] & 0xffffffff) + 0x100;
+            win_wr(setp + 8 + 8 * outn[kind], 8, h);
+            outn[kind] += 1;
+            ready += 1;
+        }
+    }
+    if rs > 0 && rs + 8 <= wsize { win_wr(rs, 4, outn[0]); }
+    if ws > 0 && ws + 8 <= wsize { win_wr(ws, 4, outn[1]); }
+    if es > 0 && es + 8 <= wsize { win_wr(es, 4, outn[2]); }
+    return ready;
+}
+// ioctlsocket(s, command, &argument): FIONBIO (0x8004667E) makes the socket wait or not, FIONREAD (0x4004667F) says how many bytes are waiting
+i64 win_ioctlsocket(i64 h, i64 cmd, i64 argp) {
+    i64 fd = h - 0x100;
+    i64 c = cmd & 0xffffffff;
+    if c == 0x8004667E {
+        if argp <= 0 || argp + 4 > wsize { win_ws_err = 10014; return 0 - 1; }
+        i64 on = win_rd(argp, 4);
+        i64 fl = Sys::call(25, fd, 3, 0, 0, 0, 0);                            // fcntl(F_GETFL)
+        if fl < 0 { win_ws_err = 10038; return 0 - 1; }
+        if on != 0 { fl = fl | 2048; } else { fl = fl & ~2048; }              // O_NONBLOCK on this machine
+        Sys::call(25, fd, 4, fl, 0, 0, 0);
+        return 0;
+    }
+    if c == 0x4004667F {
+        if argp <= 0 || argp + 4 > wsize { win_ws_err = 10014; return 0 - 1; }
+        i32 cnt[1];
+        cnt[0] = 0;
+        Sys::ioctl(fd, 0x541B, (void^)@cnt);                                    // FIONREAD
+        win_wr(argp, 4, cnt[0]);
+        return 0;
+    }
+    return 0;
+}
+
 i64 win_tfr;
 bool win_tf(String fn, i64 a1, i64 a2, i64 a3) {
     win_tfr = 0;
@@ -530,20 +686,20 @@ void win_call() {
             if a2 > 0 && alen >= 8 && a2 + alen <= wsize {
                 i64 r = 0;
                 if win_same(fn, "bind") { r = Sys::bind(a1 - 0x100, (void^)(wmem + a2), alen); } else { r = Sys::connect(a1 - 0x100, (void^)(wmem + a2), alen); }
-                if r >= 0 { wr = 0; } else { win_ws_err = 10061; }                            // WSAECONNREFUSED (the usual answer of a connect that fails)
+                if r >= 0 { wr = 0; } else { win_ws_err = win_ws_map(r); }                    // the error of the call as WSAGetLastError says it (a connect that is refused: WSAECONNREFUSED 10061)
             }
         }
-        else if win_same(fn, "listen") { wr = Sys::listen(a1 - 0x100, a2 & 0xffffffff); if wr < 0 { wr = 0 - 1; } }
-        else if win_same(fn, "accept") { wr = Sys::accept(a1 - 0x100); if wr < 0 { wr = 0 - 1; } else { win_fd[wr] = true; wr = wr + 0x100; } }
+        else if win_same(fn, "listen") { wr = Sys::listen(a1 - 0x100, a2 & 0xffffffff); if wr < 0 { win_ws_err = win_ws_map(wr); wr = 0 - 1; } }
+        else if win_same(fn, "accept") { wr = Sys::accept(a1 - 0x100); if wr < 0 { win_ws_err = win_ws_map(wr); wr = 0 - 1; } else { win_fd[wr] = true; wr = wr + 0x100; } }
         else if win_either(fn, "send", "sendto") {
             wr = 0 - 1;
             i64 n = a3 & 0xffffffff;
-            if n == 0 || (a2 > 0 && a2 + n <= wsize) { wr = Sys::sendto(a1 - 0x100, (void^)(wmem + a2), n, 0, null, 0); if wr < 0 { wr = 0 - 1; } }
+            if n == 0 || (a2 > 0 && a2 + n <= wsize) { wr = Sys::sendto(a1 - 0x100, (void^)(wmem + a2), n, 0, null, 0); if wr < 0 { win_ws_err = win_ws_map(wr); wr = 0 - 1; } }
         }
         else if win_either(fn, "recv", "recvfrom") {
             wr = 0 - 1;
             i64 n = a3 & 0xffffffff;
-            if a2 > 0 && a2 + n <= wsize { wr = Sys::recvfrom(a1 - 0x100, (void^)(wmem + a2), n, 0, null, null); if wr < 0 { wr = 0 - 1; } }
+            if a2 > 0 && a2 + n <= wsize { wr = Sys::recvfrom(a1 - 0x100, (void^)(wmem + a2), n, 0, null, null); if wr < 0 { win_ws_err = win_ws_map(wr); wr = 0 - 1; } }
         }
         else if win_same(fn, "getsockname") {
             wr = 0 - 1;
@@ -555,7 +711,11 @@ void win_call() {
                 if wr < 0 { wr = 0 - 1; } else { for k in 0..16 { wmem[a2 + k] = sab[k]; } win_wr(lp, 4, sal); wr = 0; }
             }
         }
-        else if win_either(fn, "setsockopt", "ioctlsocket") { wr = 0; }        // the numbers of the options are not the ones of this machine: nothing is changed
+        else if win_same(fn, "ioctlsocket") { wr = win_ioctlsocket(a1, a2, a3); }
+        else if win_same(fn, "setsockopt") { wr = 0; }                          // the numbers of the options are not the ones of this machine: nothing is changed
+        else if win_same(fn, "select") { wr = win_select(a2, a3, a4, win_rd(sp + 40, 8)); }
+        else if win_same(fn, "getaddrinfo") { i64 ge = win_getaddrinfo(a1, a2, a3, a4); if ge != 0 { win_ws_err = ge; } wr = ge; }
+        else if win_same(fn, "freeaddrinfo") { wr = 0; }
         else if win_either(fn, "htons", "ntohs") { i64 v = a1 & 0xffff; wr = ((v & 255) << 8) | (v >> 8); }
         else if win_either(fn, "htonl", "ntohl") { i64 v = a1 & 0xffffffff; wr = ((v & 255) << 24) | ((v & 0xff00) << 8) | ((v >> 8) & 0xff00) | ((v >> 24) & 255); }
         else { known = false; }

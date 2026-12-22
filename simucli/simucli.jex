@@ -1189,7 +1189,8 @@ void help() {
     jout << "  --regs        registers at the end\n";
     jout << "  --stats       a report at the end\n";
     jout << "  --boot        the empty machine\n";
-    jout << "  x86-64: --count --time --no-env --trace-syscalls\n";
+    jout << "  x86-64: --count --time --no-env\n";
+    jout << "          --trace-syscalls\n";
     jout << "  --root DIR    DIR is / for it\n";
     jout << "  login NAME    shell of a distro/dir\n";
     jout << "  distro help   add, list, remove\n\n";
@@ -1371,7 +1372,8 @@ i64 cli_help(String topic) {
         jout << "  --regs       registers at the end\n";
         jout << "  --stats      a report at the end\n";
         jout << "  --boot       the empty machine\n";
-        jout << "  --trace-syscalls   x86-64 Linux: one line on stderr for each system call (name, arguments, result)\n";
+        jout << "  --trace-syscalls  each system call\n";
+        jout << "                    on stderr (x86-64)\n";
         jout << "\n";
         jout << "X86-64 FLAGS\n";
         jout << "  --count      count instructions\n";
@@ -1431,7 +1433,8 @@ i64 cli_help(String topic) {
         jout << "  simucli login [NAME|DIR]\n";
         jout << "\n";
         jout << "ARGUMENTS\n";
-        jout << "  NAME   a distro (distro list); with no name: the last one that was used (or the only one)\n";
+        jout << "  NAME   a distro (distro list)\n";
+        jout << "         none: the last one used\n";
         jout << "  DIR    a folder with bin/sh\n";
         jout << "\n";
         jout << "NOTES\n";

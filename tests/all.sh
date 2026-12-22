@@ -23,6 +23,7 @@ done
 python3 -I tests/pty_pc_key_test.py "$S" > _out/all/pckey.log 2>&1; res $? "a key typed at the prompt reaches a PC program (tests/pty_pc_key_test.py, SM-6)"
 sh tests/trace_syscalls_test.sh "$S" > _out/all/tsys.log 2>&1; res $? "simucli run --trace-syscalls writes the system calls (tests/trace_syscalls_test.sh, SM-5)"
 sh tests/distro_remember_test.sh "$S" > _out/all/dremem.log 2>&1; res $? "the distro of the last login is remembered (tests/distro_remember_test.sh)"
+python3 -I tests/winsock_test.py "$S" > _out/all/winsock.log 2>&1; res $? "WinSock in the Windows layer: ioctlsocket, select, getaddrinfo, the error numbers (tests/winsock_test.py, SM-4)"
 # the graphics programs t24x (a clock or a random number in the picture) are not compared: their output changes from run to run
 # the programs of the kit through simucli: Linux x86-64 (the user mode core) and Windows (the Windows layer)
 if [ -d "$KIT/linux" ]; then
