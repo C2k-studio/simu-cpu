@@ -1688,8 +1688,57 @@ void sm_do_branch_misc(i64 w) {
     sm_bad(w, "branch or system");
 }
 
+// ---------------------------------------------------------------- LSE atomics (one thread: each is a read, an operation and a write): ldadd, ldclr, ldeor, ldset, ldsmax, ldsmin, ldumax, ldumin, swp (and the st* forms with Rt = 31), cas, casp, ldapr, ldapur, stlur
+bool sm_do_atomic(i64 w) {
+    i64 size = (w >> 30) & 3; i64 bytes = 1 << size; i64 rn = (w >> 5) & 31; i64 rt = w & 31; i64 rs = (w >> 16) & 31;
+    i64 bits = 8 * bytes; i64 sfx = 0; if size == 3 { sfx = 1; }
+    if (w & 0x3F200C00) == 0x38200000 {                                       // ldadd .. swp, ldapr
+        i64 o3 = (w >> 15) & 1; i64 opc = (w >> 12) & 7;
+        i64 addr = sm_getsp(rn, 1);
+        if o3 == 1 && opc == 4 { sm_setx(rt, sm_ld(addr, bytes), sfx); return true; }                      // ldapr (Rs = 31, A = 1)
+        if o3 == 1 && opc != 0 { return false; }
+        i64 old = sm_ld(addr, bytes); i64 v = sm_getx(rs, 1) & sm_ones(bits); i64 nw = 0;
+        i64 so = sm_sx(old, bits); i64 sv = sm_sx(v, bits);
+        if o3 == 1 { nw = v; }
+        else if opc == 0 { nw = old + v; } else if opc == 1 { nw = old & (~v); } else if opc == 2 { nw = old xor v; } else if opc == 3 { nw = old | v; }
+        else if opc == 4 { nw = old; if sv > so { nw = v; } } else if opc == 5 { nw = old; if sv < so { nw = v; } }
+        else if opc == 6 { nw = old; if sm_ult(old, v) { nw = v; } } else { nw = old; if sm_ult(v, old) { nw = v; } }
+        sm_st(addr, bytes, nw & sm_ones(bits));
+        if rt != 31 { sm_setx(rt, old, sfx); }
+        return true;
+    }
+    if (w & 0x3FA07C00) == 0x08A07C00 {                                       // cas, casa, casl, casal (and the b / h forms by the size)
+        i64 addr = sm_getsp(rn, 1); i64 old = sm_ld(addr, bytes);
+        i64 cmp = sm_getx(rs, 1) & sm_ones(bits);
+        if old == cmp { sm_st(addr, bytes, sm_getx(rt, 1) & sm_ones(bits)); }
+        sm_setx(rs, old, sfx);
+        return true;
+    }
+    if (w & 0xBFA07C00) == 0x08207C00 {                                       // casp: a pair of 32 or 64 bit registers
+        i64 sz = (w >> 30) & 1; i64 eb = 4; if sz == 1 { eb = 8; } i64 eb8 = eb * 8;
+        i64 addr = sm_getsp(rn, 1);
+        i64 o0 = sm_ld(addr, eb); i64 o1 = sm_ld(addr + eb, eb);
+        i64 c0 = sm_getx(rs, 1) & sm_ones(eb8); i64 c1 = sm_getx((rs + 1) & 31, 1) & sm_ones(eb8);
+        if o0 == c0 && o1 == c1 { sm_st(addr, eb, sm_getx(rt, 1) & sm_ones(eb8)); sm_st(addr + eb, eb, sm_getx((rt + 1) & 31, 1) & sm_ones(eb8)); }
+        sm_setx(rs, o0, sz); sm_setx((rs + 1) & 31, o1, sz);
+        return true;
+    }
+    if (w & 0x3F200C00) == 0x19000000 {                                       // stlur, ldapur, ldapursb/sh/sw
+        i64 opc = (w >> 22) & 3; i64 imm = sm_sx((w >> 12) & 511, 9);
+        i64 addr = sm_getsp(rn, 1) + imm;
+        if opc == 0 { sm_st(addr, bytes, sm_getx(rt, 1) & sm_ones(bits)); return true; }
+        i64 v = sm_ld(addr, bytes);
+        if opc == 1 { sm_setx(rt, v, sfx); return true; }
+        v = sm_sx(v, bits);
+        if opc == 2 { sm_setx(rt, v, 1); } else { sm_setx(rt, v, 0); }
+        return true;
+    }
+    return false;
+}
+
 void sm_do_loadstore(i64 w) {
     i64 vbit = (w >> 26) & 1;
+    if sm_do_atomic(w) { return; }
     if (w & 0xBF800000) == 0x0C000000 || (w & 0xBF800000) == 0x0C800000 || (w & 0xBF800000) == 0x0D000000 || (w & 0xBF800000) == 0x0D800000 { sm_do_vstruct(w); return; }
     // exclusive and acquire / release (ldxr, stxr, ldaxr, stlxr, ldar, stlr): one thread, so the monitor always succeeds
     if (w & 0x3F000000) == 0x08000000 && vbit == 0 {
