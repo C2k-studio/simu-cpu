@@ -2527,6 +2527,110 @@ bool sm_do_sha(i64 w) {
     return false;
 }
 
+// ---------------------------------------------------------------- more NEON integer: abs difference, saturating add / sub, sqdmulh, addp (three same), across lanes (addv, smaxv ...), long operations (smull, smlal, saddl, pmull ...), tbl / tbx, pairwise widening add, compare with zero
+i64 sm_ssat(i64 v, i64 b) { i64 hi = (1 << (b - 1)) - 1; i64 lo = 0 - hi - 1; if v > hi { return hi; } if v < lo { return lo; } return v; }
+bool sm_do_vec3(i64 w) {
+    i64 rd = w & 31; i64 rn = (w >> 5) & 31; i64 rm = (w >> 16) & 31;
+    i64 q = (w >> 30) & 1; i64 u = (w >> 29) & 1; i64 size = (w >> 22) & 3;
+    sm_vlo = 0; sm_vhi = 0;
+    if (w & 0x9F200400) == 0x0E200400 {                                       // three registers, the same size
+        i64 opc = (w >> 11) & 31; i64 b = 8 << size; i64 n = (64 << q) / b;
+        if opc == 23 && u == 0 {                                              // addp: the sums of neighbours of Vn, then of Vm
+            for i in 0..n { i64 j = i; i64 src = rn; if i >= n / 2 { j = i - n / 2; src = rm; } sm_put(i, b, sm_lane(src, 2 * j, b) + sm_lane(src, 2 * j + 1, b)); }
+            sm_vdone(rd, q); return true;
+        }
+        if opc == 14 || opc == 15 || opc == 1 || opc == 5 || (opc == 22 && size >= 1 && size <= 2) {
+            for i in 0..n {
+                i64 x = sm_lane(rn, i, b); i64 y = sm_lane(rm, i, b); i64 sx = sm_sx(x, b); i64 sy = sm_sx(y, b); i64 r = 0;
+                if opc == 14 || opc == 15 {
+                    if u == 0 { r = sx - sy; if r < 0 { r = 0 - r; } } else { if sm_ult(x, y) { r = y - x; } else { r = x - y; } }
+                    if opc == 15 { r = r + sm_lane(rd, i, b); }
+                } else if opc == 22 {                                         // sqdmulh (u = 0) and sqrdmulh (u = 1): (2 x y [+ half]) >> b, saturated
+                    i64 prod = sx * sy; i64 sh = b - 1;
+                    if u == 1 { prod = prod + (1 << (b - 2)); }
+                    r = prod >> sh; i64 hi = (1 << (b - 1)) - 1; if r > hi { r = hi; }
+                } else if b < 64 {
+                    if opc == 1 && u == 0 { r = sm_ssat(sx + sy, b); }
+                    else if opc == 1 { r = x + y; if r > sm_ones(b) { r = sm_ones(b); } }
+                    else if u == 0 { r = sm_ssat(sx - sy, b); }
+                    else { r = x - y; if r < 0 { r = 0; } }
+                } else {
+                    if opc == 1 && u == 0 { r = x + y; if ((x xor r) & (y xor r)) < 0 { r = 0x7FFFFFFFFFFFFFFF; if x < 0 { r = 1 << 63; } } }
+                    else if opc == 1 { r = x + y; if sm_ult(r, x) { r = 0 - 1; } }
+                    else if u == 0 { r = x - y; if ((x xor y) & (x xor r)) < 0 { r = 0x7FFFFFFFFFFFFFFF; if x < 0 { r = 1 << 63; } } }
+                    else { if sm_ult(x, y) { r = 0; } else { r = x - y; } }
+                }
+                sm_put(i, b, r);
+            }
+            sm_vdone(rd, q); return true;
+        }
+        return false;
+    }
+    if (w & 0x9F3E0C00) == 0x0E300800 {                                       // across the lanes
+        i64 opc = (w >> 12) & 31; i64 b = 8 << size; i64 n = (64 << q) / b;
+        if opc == 3 || opc == 10 || opc == 26 || (opc == 27 && u == 0) {
+            i64 acc = 0; i64 rb = b;
+            for i in 0..n {
+                i64 x = sm_lane(rn, i, b); i64 sx = sm_sx(x, b);
+                if opc == 3 { if u == 0 { acc = acc + sx; } else { acc = acc + x; } rb = 2 * b; }
+                else if opc == 27 { acc = acc + x; }
+                else if i == 0 { acc = x; if u == 0 { acc = sx; } }
+                else if opc == 10 { if u == 0 { if sx > acc { acc = sx; } } else if sm_ult(acc, x) { acc = x; } }
+                else { if u == 0 { if sx < acc { acc = sx; } } else if sm_ult(x, acc) { acc = x; } }
+            }
+            sm_VL[rd] = acc & sm_ones(rb); sm_VH[rd] = 0; return true;
+        }
+        return false;
+    }
+    if (w & 0x9F200C00) == 0x0E200000 {                                       // three registers, different sizes (long and wide)
+        i64 opc = (w >> 12) & 15; i64 b = 8 << size; if b > 32 { if !(opc == 14 && size == 3) { return false; } }
+        if opc == 14 {                                                         // pmull: 8 bit to 16 bit lanes, or 64 bit to 128 bit
+            if size == 0 { for i in 0..8 { i64 x = sm_lane(rn, i + 8 * q, 8); i64 y = sm_lane(rm, i + 8 * q, 8); i64 r = 0; for k in 0..8 { if ((y >> k) & 1) == 1 { r = r xor (x << k); } } sm_put(i, 16, r); } sm_vdone(rd, 1); return true; }
+            if size == 3 { i64 x = sm_lane(rn, q, 64); i64 y = sm_lane(rm, q, 64); i64 lo = 0; i64 hi = 0; for k in 0..64 { if ((y >> k) & 1) == 1 { lo = lo xor (x << k); if k > 0 { hi = hi xor sm_lsr(x, 64 - k); } } } sm_VL[rd] = lo; sm_VH[rd] = hi; return true; }
+            return false;
+        }
+        if !(opc <= 3 || opc == 5 || opc == 7 || opc == 8 || opc == 10 || opc == 12) { return false; }
+        i64 h = 64 / b; i64 db = 2 * b;
+        for i in 0..h {
+            i64 xs = 0; i64 ys = 0;
+            if opc == 1 || opc == 3 { xs = sm_lane(rn, i, db); if u == 0 { xs = sm_sx(xs, db); } }                // the wide operand Vn
+            else { xs = sm_lane(rn, i + q * h, b); if u == 0 { xs = sm_sx(xs, b); } }
+            ys = sm_lane(rm, i + q * h, b); if u == 0 { ys = sm_sx(ys, b); }
+            i64 r = 0;
+            if opc == 0 || opc == 1 { r = xs + ys; } else if opc == 2 || opc == 3 { r = xs - ys; }
+            else if opc == 5 || opc == 7 { r = xs - ys; if r < 0 { r = 0 - r; } if opc == 5 { r = r + sm_lane(rd, i, db); } }
+            else if opc == 8 { r = sm_lane(rd, i, db) + xs * ys; } else if opc == 10 { r = sm_lane(rd, i, db) - xs * ys; } else { r = xs * ys; }
+            sm_put(i, db, r);
+        }
+        sm_vdone(rd, 1); return true;
+    }
+    if (w & 0xBFE08C00) == 0x0E000000 {                                       // tbl, tbx
+        i64 len = ((w >> 13) & 3) + 1; i64 isx = (w >> 12) & 1; i64 n = 8 << q;
+        if q == 1 { sm_vlo = 0; sm_vhi = 0; }
+        if isx == 1 { sm_vlo = sm_VL[rd]; sm_vhi = sm_VH[rd]; }
+        for i in 0..n {
+            i64 idx = sm_lane(rm, i, 8); i64 r = 0;
+            if idx < 16 * len { r = sm_lane((rn + idx / 16) & 31, idx % 16, 8); sm_put(i, 8, r); } else if isx == 0 { sm_put(i, 8, 0); }
+        }
+        sm_vdone(rd, q); return true;
+    }
+    if (w & 0x9F3E0C00) == 0x0E200800 {                                       // two-register misc, the rest: widening pair sums, compare with zero
+        i64 opc = (w >> 12) & 31; i64 b = 8 << size; i64 n = (64 << q) / b;
+        if opc == 2 || opc == 6 {                                              // saddlp / uaddlp, sadalp / uadalp
+            if b > 32 { return false; }
+            for i in 0..(n / 2) { i64 x = sm_lane(rn, 2 * i, b); i64 y = sm_lane(rn, 2 * i + 1, b); if u == 0 { x = sm_sx(x, b); y = sm_sx(y, b); } i64 r = x + y; if opc == 6 { r = r + sm_lane(rd, i, 2 * b); } sm_put(i, 2 * b, r); }
+            sm_vdone(rd, q); return true;
+        }
+        if opc >= 8 && opc <= 10 {                                             // cmgt / cmge #0, cmeq / cmle #0, cmlt #0
+            for i in 0..n { i64 sx = sm_sx(sm_lane(rn, i, b), b); bool t = false;
+                if opc == 8 && u == 0 { t = sx > 0; } else if opc == 8 { t = sx >= 0; } else if opc == 9 && u == 0 { t = sx == 0; } else if opc == 9 { t = sx <= 0; } else if u == 0 { t = sx < 0; } else { return false; }
+                i64 r = 0; if t { r = 0 - 1; } sm_put(i, b, r); }
+            sm_vdone(rd, q); return true;
+        }
+    }
+    return false;
+}
+
 void sm_step() {
     if sm_sysmode { if sm_check_irq() { sm_pc = sm_next_pc; } }
     i64 w = 0;
@@ -2552,7 +2656,7 @@ void sm_step() {
     else if (op0 & 5) == 4 { sm_do_loadstore(w); }         // x1x0: loads and stores
     else if (op0 & 7) == 5 { sm_do_dp_register(w); }       // x101: data processing, register
     else if (w & 0x7E000000) == 0x1E000000 { sm_do_fp(w); }                  // scalar floating point
-    else if !sm_do_vec(w) { if !sm_do_vec2(w) { sm_bad(w, "vector instruction"); } }
+    else if !sm_do_vec(w) { if !sm_do_vec2(w) { if !sm_do_vec3(w) { sm_bad(w, "vector instruction"); } } }
     if sm_aborted { sm_aborted = false; }                       // a failed access: next_pc is the vector (the instruction is tried again after eret)
     if sm_s86_broke { return; }                              // pc stays on the instruction that failed
     sm_pc = sm_next_pc;

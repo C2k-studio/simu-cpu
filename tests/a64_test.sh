@@ -7,7 +7,7 @@ cc() { LD_LIBRARY_PATH=/data/data/com.termux/files/usr/lib clang "$@"; }
 if ! cc --version >/dev/null 2>&1; then echo "a64_test: skipped (needs clang)"; exit 0; fi
 T=$(mktemp -d "${TMPDIR:-$PWD/scratch}/a64.XXXXXX") || exit 1
 bad=0
-for t in a64_vls a64_neon a64_crc a64_aes a64_sha; do for o in -O0 -O1; do
+for t in a64_vls a64_neon a64_neon2 a64_crc a64_aes a64_sha; do for o in -O0 -O1; do
   cc --target=aarch64-linux-gnu -march=armv8.2-a+crc+crypto -ffreestanding -fno-builtin -fno-stack-protector -nostdlib -static -fuse-ld=lld $o tests/$t.c -o "$T/v" || { echo "FAIL $t $o (build)"; bad=$((bad+1)); continue; }
   r=$("$S" run "$T/v" 2>&1 | tail -1)
   case "$r" in PASS*) echo "PASS  $t $o: $r";; *) echo "FAIL  $t $o: $r"; bad=$((bad+1));; esac
