@@ -33,8 +33,8 @@ fetch() {   # fetch URL FILE
     case "$1" in file://*) cp "${1#file://}" "$2"; return ;; esac
     if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"
-    elif command -v jurl >/dev/null 2>&1; then jurl -fsSL -o "$2" "$1"
-    else echo "install: curl, wget or jurl is needed"; exit 1; fi
+    elif command -v cgate >/dev/null 2>&1; then cgate "$1" > "$2"
+    else echo "install: curl, wget or cgate is needed"; exit 1; fi
 }
 if [ -n "${SIMU86_BASE:-}" ]; then BASE="$SIMU86_BASE"
 elif [ -n "$VERSION" ]; then BASE="https://github.com/$REPO/releases/download/v$VERSION"
